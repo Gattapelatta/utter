@@ -270,18 +270,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn busy_pipe_is_retried() {
+        // As in `Listener`, a new instance takes the next client. One instance used again would not
+        // do here: mio keeps the end of its last client and gives it to the first read of the next.
         let path = pipe("retried");
-        let server = ServerOptions::new().first_pipe_instance(true).max_instances(1).create(&path).unwrap();
-        let occupant = raw_client(&path);
-        server.connect().await.unwrap();
+        let first = ServerOptions::new().first_pipe_instance(true).max_instances(2).create(&path).unwrap();
+        let _occupant = raw_client(&path);
+        first.connect().await.unwrap();
         let p = path.clone();
         let client = spawn_blocking(move || exchange(&p, "late\n", false));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        drop(occupant);
-        server.disconnect().unwrap();
-        let _ = server.connect().await;
+        assert!(!client.is_finished(), "it waits while every instance is busy");
+        let second = ServerOptions::new().max_instances(2).create(&path).unwrap();
+        // An error here: the client has already written and gone (see `Listener::accept`).
+        let _ = second.connect().await;
         let mut line = String::new();
-        BufReader::new(server).read_line(&mut line).await.unwrap();
+        BufReader::new(second).read_line(&mut line).await.unwrap();
         assert_eq!(line, "late\n");
         assert_eq!(client.await.unwrap(), Ok(None));
     }
