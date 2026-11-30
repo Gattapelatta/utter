@@ -507,6 +507,8 @@ mod tests {
         assert!(!claude_installed(&v.to_string(), HELPER));
     }
 
+    // The shell form only: on Windows Claude Code starts the helper without a shell.
+    #[cfg(unix)]
     #[test]
     fn claude_hook_does_nothing_without_helper() {
         // Review 2026-11-10: Utter.app trashed → the hook must not fail every Claude Code event.

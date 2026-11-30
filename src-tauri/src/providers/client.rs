@@ -432,7 +432,8 @@ mod tests {
             stt_model: "w".into(),
             text_model: "t".into(),
         };
-        let c = OpenAiCompatible::with_timeout_override(cfg, Duration::from_millis(500))
+        // Windows retries a refused local connection for about 2 s before it reports it.
+        let c = OpenAiCompatible::with_timeout_override(cfg, Duration::from_secs(5))
             .with_retry_delay(Duration::from_millis(10));
         assert_eq!(c.complete("s", "u").await, Err(ProviderError::Network));
     }
