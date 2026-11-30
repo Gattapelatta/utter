@@ -2,6 +2,8 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub use imp::{Listener, Stream};
 
@@ -35,19 +37,58 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::agents::win_user;
+    use std::path::PathBuf;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use windows_sys::Win32::Foundation::ERROR_NO_DATA;
 
-    pub type Stream = tokio::io::DuplexStream;
+    pub type Stream = NamedPipeServer;
 
-    pub struct Listener;
+    /// A pipe has one instance per client: `next` waits for the next one.
+    pub struct Listener {
+        path: PathBuf,
+        sid: String,
+        next: NamedPipeServer,
+    }
+
+    /// Only this user on this computer may open it. `first`: fails if anyone already holds the name.
+    fn create(path: &Path, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
+        win_user::with_only(sid, |attributes| {
+            let mut options = ServerOptions::new();
+            options.first_pipe_instance(first).reject_remote_clients(true);
+            // SAFETY: `attributes` points at valid SECURITY_ATTRIBUTES for the whole call.
+            unsafe { options.create_with_security_attributes_raw(path, attributes) }
+        })
+    }
 
     impl Listener {
-        pub fn bind(_path: &Path) -> io::Result<Listener> {
-            Err(io::ErrorKind::Unsupported.into())
+        pub fn bind(path: &Path) -> io::Result<Listener> {
+            let sid = win_user::current_sid()?;
+            let next = create(path, &sid, true)?;
+            Ok(Listener { path: path.to_path_buf(), sid, next })
         }
 
         pub async fn accept(&mut self) -> io::Result<Stream> {
-            Err(io::ErrorKind::Unsupported.into())
+            let connected = match self.next.connect().await {
+                // The helper has handed its event over and gone: what it wrote is still there to read.
+                Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => Ok(()),
+                other => other,
+            };
+            // The next instance first: clients that come meanwhile find one. It also replaces an
+            // instance that failed. The name is never free while this one lives.
+            let next = create(&self.path, &self.sid, false)?;
+            let taken = std::mem::replace(&mut self.next, next);
+            connected.map(|()| taken)
         }
+    }
+}
+
+/// After an answer, before the connection is dropped: on Windows that would throw away what the
+/// helper has not read yet, so wait until it closes its end (at most 1 s). A Unix socket keeps it.
+pub async fn wait_closed<R: AsyncRead + Unpin>(read: &mut R) {
+    if cfg!(windows) {
+        let mut rest = [0u8; 1];
+        let _ = tokio::time::timeout(Duration::from_secs(1), read.read(&mut rest)).await;
     }
 }
 
@@ -61,8 +102,8 @@ mod tests {
     use std::io::{BufRead, BufReader as StdReader, Write};
     use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use std::time::Instant;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     use tokio::task::spawn_blocking;
 

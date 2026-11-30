@@ -16,12 +16,29 @@ mod wire;
 #[allow(dead_code)]
 mod client;
 
+#[cfg(windows)]
+#[path = "../agents/win_user.rs"]
+#[allow(dead_code)]
+mod win_user;
+
 use std::io::Read;
 use wire::{Reply, Request, Source};
 
 fn send(req: &Request) -> Option<Reply> {
-    let endpoint = wire::endpoint().ok()?;
-    client::exchange(&endpoint, &req.to_line(), req.wants_reply).ok()?
+    let sent = wire::endpoint()
+        .map_err(|e| client::SendError::new("endpoint", &e))
+        .and_then(|endpoint| client::exchange(&endpoint, &req.to_line(), req.wants_reply));
+    match sent {
+        Ok(reply) => reply,
+        Err(e) => {
+            if let Some(path) = wire::helper_log_path() {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let at = now.map(|d| d.as_secs()).unwrap_or(0).to_string();
+                client::log_failure(&path, &wire::log_line(&at, req.source, &req.event, (e.stage, e.code)));
+            }
+            None
+        }
+    }
 }
 
 fn request(source: Source, event: &str, payload: serde_json::Value, wants_reply: bool) -> Request {

@@ -651,6 +651,11 @@ mod glue {
             return;
         }
         let Ok(req) = serde_json::from_str::<Request>(&line) else { return };
+        if cfg!(windows) {
+            // With the helper's own log, one report tells whether an event was sent at all. Its
+            // name only, never what it carries.
+            tracing::info!(source = ?req.source, event = wire::event_name(&req.event), "agent event");
+        }
         let s = settings(&app);
         if enabled(&s, req.source) {
             mark_heard(&home_dir(), &req);
@@ -685,7 +690,11 @@ mod glue {
             }
         };
         if let Some(r) = reply {
-            let _ = write.write_all(r.to_line().as_bytes()).await;
+            match write.write_all(r.to_line().as_bytes()).await {
+                Ok(()) => transport::wait_closed(&mut reader).await,
+                Err(e) if cfg!(windows) => tracing::warn!("agents pipe, answering: {e}"),
+                Err(_) => {}
+            }
         }
     }
 

@@ -77,9 +77,36 @@ fn default_endpoint() -> std::io::Result<PathBuf> {
     Ok(home_dir().join("Library/Application Support/app.utter.desktop/agents.sock"))
 }
 
+/// One pipe per user: two people signed in to one computer do not meet.
 #[cfg(windows)]
 fn default_endpoint() -> std::io::Result<PathBuf> {
-    Err(std::io::ErrorKind::Unsupported.into())
+    let sid = super::win_user::current_sid()?;
+    Ok(PathBuf::from(format!(r"\\.\pipe\app.utter.desktop.agents.{sid}")))
+}
+
+/// Where the helper notes why an event did not reach Utter (Windows: there is no one to ask to
+/// try again, so one report must tell).
+pub fn helper_log_path() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    Some(local.join("app.utter.desktop").join("logs").join("utter-agent.log"))
+}
+
+/// An event's name fit for a log: it comes from a command line, so only letters and digits, at most 40.
+pub fn event_name(event: &str) -> String {
+    event.chars().filter(char::is_ascii_alphanumeric).take(40).collect()
+}
+
+/// One line of the helper's log: when (`at`), the agent, the event, the stage and the system's
+/// code. Never what the event carries.
+pub fn log_line(at: &str, source: Source, event: &str, e: (&str, i32)) -> String {
+    let source = match source {
+        Source::Claude => "claude",
+        Source::Codex => "codex",
+    };
+    format!("{at} {source} {} {} {}\n", event_name(event), e.0, e.1)
 }
 
 /// What the `PermissionRequest` hook prints for Claude Code. `None` = print nothing (no decision).
