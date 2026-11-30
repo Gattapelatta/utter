@@ -1,0 +1,40 @@
+name: Spike
+on:
+  push:
+    branches: [spike/windows-ci]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Facts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $f = [ordered]@{
+            os = (Get-CimInstance Win32_OperatingSystem).Caption
+            build = [Environment]::OSVersion.Version.ToString()
+            pwsh = "$($PSVersionTable.PSVersion)"
+            short_names_before = "$(fsutil 8dot3name query C:)"
+          }
+          # Throwaway machine: short names on, so the second form can be tried at all.
+          $f.short_names_set = "$(fsutil 8dot3name set C: 0)"
+          $f | ConvertTo-Json | Tee-Object out/facts.json
+      - run: cargo build --release --manifest-path spike/probe/Cargo.toml
+      - name: Shells
+        shell: pwsh
+        run: '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ./spike/probe/target/release/shells.exe out/shells.json'
+      - name: Desktop
+        if: always()
+        shell: pwsh
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File spike/desktop.ps1 -Out (Resolve-Path out).Path
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spike-results
+          path: out
+          retention-days: 14
