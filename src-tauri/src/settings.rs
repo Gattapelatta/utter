@@ -195,7 +195,14 @@ pub fn save(path: &Path, s: &Settings) -> std::io::Result<()> {
     write_atomic(path, &bytes)
 }
 
+/// Windows has no permission bits: a file there keeps its folder's access rules.
+#[cfg(not(unix))]
+pub fn write_atomic_mode(path: &Path, bytes: &[u8], _mode: Option<u32>) -> std::io::Result<()> {
+    write_atomic(path, bytes)
+}
+
 /// `write_atomic`, keeping the file's permission bits (`mode`) when given.
+#[cfg(unix)]
 pub fn write_atomic_mode(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     let Some(mode) = mode else { return write_atomic(path, bytes) };
     use std::os::unix::fs::PermissionsExt;

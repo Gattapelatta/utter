@@ -14,6 +14,7 @@ use super::orchestrator::{Input, ProviderFactory, Shared};
 use super::services::HotkeyService;
 use crate::history::HistoryEntry;
 use crate::permissions::{self, PermStatus};
+use crate::platform;
 use crate::providers::defaults::{self, FreeLimits};
 use crate::providers::ProviderError;
 use crate::secrets::{mask, SecretStore};
@@ -28,6 +29,16 @@ pub struct AppState {
     pub hotkeys: Arc<HotkeyService>,
     pub providers: Arc<dyn ProviderFactory>,
     pub log_dir: PathBuf,
+}
+
+/// Dictation, keys and updates are refused where Utter has no dictation, whoever calls them:
+/// no microphone, no key storage, no network (spec 2026-12-01 §3).
+fn dictation_only(dictation: bool) -> Result<(), String> {
+    if dictation {
+        Ok(())
+    } else {
+        Err("unavailable".to_string())
+    }
 }
 
 #[derive(Serialize)]
@@ -127,6 +138,9 @@ pub fn copy_text(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_microphone_settings() {
+    if !platform::DICTATION {
+        return;
+    }
     open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
 }
 
@@ -141,6 +155,7 @@ fn open_url(url: &str) {
 
 #[tauri::command]
 pub fn set_api_key(state: State<AppState>, provider: ProviderKind, key: String) -> Result<(), String> {
+    dictation_only(platform::DICTATION)?;
     let r = if key.trim().is_empty() {
         state.secrets.delete(provider)
     } else {
@@ -154,18 +169,21 @@ pub fn set_api_key(state: State<AppState>, provider: ProviderKind, key: String) 
 /// key up by itself when the user comes back from the provider's page).
 #[tauri::command]
 pub fn clipboard_key(provider: ProviderKind) -> Option<String> {
+    dictation_only(platform::DICTATION).ok()?;
     let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
     crate::secrets::looks_like_key(provider, &text).then(|| text.trim().to_string())
 }
 
 #[tauri::command]
 pub fn api_key_mask(state: State<AppState>, provider: ProviderKind) -> Option<String> {
+    dictation_only(platform::DICTATION).ok()?;
     state.secrets.get(provider).map(|k| mask(&k))
 }
 
 /// Returns an error key the UI can translate: `no_key`, `bad_key`, `network`, `rate_limited`, `service_down`.
 #[tauri::command]
 pub async fn verify_key(state: State<'_, AppState>, provider: ProviderKind) -> Result<(), String> {
+    dictation_only(platform::DICTATION)?;
     let key = state.secrets.get(provider).ok_or("no_key")?;
     let p = state.providers.make(provider, key);
     p.verify_key().await.map_err(|e| match e {
@@ -179,6 +197,7 @@ pub async fn verify_key(state: State<'_, AppState>, provider: ProviderKind) -> R
 /// Errors: `hotkeys_unavailable`, `cancelled`, `timeout`, `not_assignable`.
 #[tauri::command]
 pub async fn capture_key(state: State<'_, AppState>) -> Result<KeyId, String> {
+    dictation_only(platform::DICTATION)?;
     let rx = state.hotkeys.capture_next_key().ok_or("hotkeys_unavailable")?;
     match tokio::time::timeout(Duration::from_secs(15), rx).await {
         Ok(Ok(key)) if key.is_assignable() => Ok(key),
@@ -249,6 +268,8 @@ pub fn usage_today(state: State<AppState>) -> Option<UsageDay> {
 pub struct AppInfo {
     pub version: String,
     pub os: String,
+    /// The pages show dictation only where Utter has it.
+    pub dictation: bool,
 }
 
 /// What a person calls their processor ("Apple Silicon"), from Rust's architecture name.
@@ -270,7 +291,7 @@ pub fn app_info() -> AppInfo {
     };
     #[cfg(not(target_os = "macos"))]
     let os = format!("{} · {}", std::env::consts::OS, arch_label(std::env::consts::ARCH));
-    AppInfo { version: env!("CARGO_PKG_VERSION").to_string(), os }
+    AppInfo { version: platform::version(), os, dictation: platform::DICTATION }
 }
 
 #[tauri::command]
@@ -297,12 +318,18 @@ pub fn update_state(updates: State<super::updates::Updates>) -> super::updates::
 
 #[tauri::command]
 pub fn check_updates(app: AppHandle) {
+    if !platform::DICTATION {
+        return;
+    }
     tauri::async_runtime::spawn(super::updates::check(app));
 }
 
 /// Installs only on the user's press (§3.7); restarts Utter when done.
 #[tauri::command]
 pub fn install_update(app: AppHandle) {
+    if !platform::DICTATION {
+        return;
+    }
     tauri::async_runtime::spawn(super::updates::install(app));
 }
 
@@ -343,6 +370,12 @@ pub fn overlay_frames(avg: f64, p95: f64, max: f64, count: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_commands_are_refused_without_dictation() {
+        assert_eq!(dictation_only(false), Err("unavailable".to_string()));
+        assert_eq!(dictation_only(true), Ok(()));
+    }
 
     #[test]
     fn processor_names_are_human() {

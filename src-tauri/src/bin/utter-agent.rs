@@ -12,32 +12,16 @@
 #[allow(dead_code)]
 mod wire;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
+#[path = "../agents/client.rs"]
+#[allow(dead_code)]
+mod client;
+
+use std::io::Read;
 use wire::{Reply, Request, Source};
 
-/// Connecting and handing over an event.
-const SEND_TIMEOUT: Duration = Duration::from_millis(300);
-/// Waiting for the user's answer; Claude Code's own limit for this hook is 120 s.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(110);
-
-fn send(req: &Request) -> Option<UnixStream> {
-    let mut stream = UnixStream::connect(wire::socket_path()).ok()?;
-    stream.set_write_timeout(Some(SEND_TIMEOUT)).ok()?;
-    stream.write_all(req.to_line().as_bytes()).ok()?;
-    Some(stream)
-}
-
-fn wait_reply(stream: UnixStream) -> Reply {
-    if stream.set_read_timeout(Some(REPLY_TIMEOUT)).is_err() {
-        return Reply::NoDecision;
-    }
-    let mut line = String::new();
-    match BufReader::new(stream).read_line(&mut line) {
-        Ok(n) if n > 0 => serde_json::from_str(&line).unwrap_or(Reply::NoDecision),
-        _ => Reply::NoDecision,
-    }
+fn send(req: &Request) -> Option<Reply> {
+    let endpoint = wire::endpoint().ok()?;
+    client::exchange(&endpoint, &req.to_line(), req.wants_reply).ok()?
 }
 
 fn request(source: Source, event: &str, payload: serde_json::Value, wants_reply: bool) -> Request {
@@ -65,11 +49,8 @@ fn hook(source: Source, event: &str) {
     let Ok(payload) = serde_json::from_str::<serde_json::Value>(&input) else { return };
     let wants_reply = event == "PermissionRequest";
     let suggestion = if codex { None } else { payload.get("permission_suggestions").and_then(|s| s.get(0)).cloned() };
-    let Some(stream) = send(&request(source, event, payload, wants_reply)) else { return };
-    if !wants_reply {
-        return;
-    }
-    if let Some(out) = wire::hook_output(&wait_reply(stream), suggestion.as_ref()) {
+    let Some(reply) = send(&request(source, event, payload, wants_reply)) else { return };
+    if let Some(out) = wire::hook_output(&reply, suggestion.as_ref()) {
         println!("{out}");
     }
 }
@@ -78,6 +59,10 @@ fn codex(args: &[String]) {
     let Some((json, prev)) = args.split_last() else { return };
     let payload = serde_json::from_str(json).unwrap_or_else(|_| serde_json::Value::String(json.clone()));
     let _ = send(&request(Source::Codex, "notify", payload, false));
+    // Only the Mac's Utter ever put itself into `notify`.
+    #[cfg(not(unix))]
+    let _ = prev;
+    #[cfg(unix)]
     if let Some((program, rest)) = prev.split_first() {
         use std::os::unix::process::CommandExt;
         // Replaces this process; returns only if the previous command cannot start.

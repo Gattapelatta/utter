@@ -9,6 +9,7 @@ pub mod live;
 pub mod output;
 pub mod pipeline;
 pub mod permissions;
+pub mod platform;
 pub mod providers;
 pub mod recorder;
 pub mod secrets;
@@ -59,7 +60,7 @@ fn init_core(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let log_dir = app.path().app_log_dir()?;
     app.manage(LogGuard(app::diagnostics::init_logging(&log_dir)));
     app::diagnostics::install_panic_hook();
-    tracing::info!("Utter {} starting", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Utter {} starting", platform::version());
 
     let lang = sys_locale::get_locale();
     let settings = settings::load(&data_dir.join("settings.json"), lang.as_deref());
@@ -84,7 +85,9 @@ fn init_core(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     app.manage(app::overlay::OverlayTiming::default());
     app.manage(app::updates::Updates::default());
-    app::updates::spawn(app.handle().clone());
+    if platform::DICTATION {
+        app::updates::spawn(app.handle().clone());
+    }
     app::overlay::configure(app.handle());
     let gate: Arc<std::sync::Mutex<app::overlay::HideGate>> = Default::default();
     let presence: Arc<std::sync::Mutex<app::overlay_rest::Presence>> = Default::default();
@@ -108,15 +111,19 @@ fn init_core(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let orchestrator = Orchestrator::new(deps, shared.clone(), tx.clone());
     app::overlay_rest::spawn_watcher(app.handle().clone(), shared.clone(), presence, gate, rest_wake);
-    tauri::async_runtime::spawn(orchestrator.run(rx));
+    // Without dictation nothing listens for keys, records, or reaches the network; inputs to the
+    // orchestrator (a changed setting) go nowhere.
+    if platform::DICTATION {
+        tauri::async_runtime::spawn(orchestrator.run(rx));
 
-    let handle = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        while level_rx.changed().await.is_ok() {
-            let level = *level_rx.borrow_and_update();
-            let _ = handle.emit_to("overlay", "overlay://level", level);
-        }
-    });
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            while level_rx.changed().await.is_ok() {
+                let level = *level_rx.borrow_and_update();
+                let _ = handle.emit_to("overlay", "overlay://level", level);
+            }
+        });
+    }
 
     // The login item may have been removed outside Utter; the setting is the source of truth.
     {
@@ -134,8 +141,9 @@ fn init_core(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         let route = app::settings_window::start_route(
+            platform::DICTATION,
             settings.onboarding_done,
-            secrets.get(settings.provider).is_some(),
+            platform::DICTATION && secrets.get(settings.provider).is_some(),
             permissions::accessibility(false),
         );
         if let Some(r) = route {

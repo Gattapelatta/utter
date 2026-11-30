@@ -1,4 +1,4 @@
-//! Microphone and Accessibility permission checks (macOS).
+//! Microphone and Accessibility permission checks (macOS; elsewhere there is no dictation).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum PermStatus {
@@ -65,7 +65,25 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use super::PermStatus;
+
+    pub fn microphone() -> PermStatus {
+        PermStatus::Denied
+    }
+
+    pub async fn request_microphone() -> bool {
+        false
+    }
+
+    pub fn accessibility(_prompt: bool) -> bool {
+        false
+    }
+
+    pub fn open_accessibility_settings() {}
+}
+
 pub use imp::*;
 
 #[cfg(test)]

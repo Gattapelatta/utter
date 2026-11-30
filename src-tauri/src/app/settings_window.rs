@@ -59,9 +59,12 @@ pub fn link_url(id: &str) -> Option<&'static str> {
 }
 
 /// Where the window opens on launch, if it should open at all.
-pub fn start_route(onboarding_done: bool, has_key: bool, accessibility: bool) -> Option<&'static str> {
+/// Without dictation there is no key and no permission to ask for.
+pub fn start_route(dictation: bool, onboarding_done: bool, has_key: bool, accessibility: bool) -> Option<&'static str> {
     if !onboarding_done {
         Some("onboarding")
+    } else if !dictation {
+        None
     } else if !has_key {
         Some("provider")
     } else if !accessibility {
@@ -224,9 +227,16 @@ mod tests {
 
     #[test]
     fn start_route_follows_setup_order() {
-        assert_eq!(start_route(false, false, false), Some("onboarding"));
-        assert_eq!(start_route(true, false, false), Some("provider"));
-        assert_eq!(start_route(true, true, false), Some("permissions"));
-        assert_eq!(start_route(true, true, true), None);
+        assert_eq!(start_route(true, false, false, false), Some("onboarding"));
+        assert_eq!(start_route(true, true, false, false), Some("provider"));
+        assert_eq!(start_route(true, true, true, false), Some("permissions"));
+        assert_eq!(start_route(true, true, true, true), None);
+    }
+
+    #[test]
+    fn without_dictation_only_onboarding_opens_the_window() {
+        // Windows (spec 2026-12-01 §3): no key and no permissions to ask for.
+        assert_eq!(start_route(false, false, false, false), Some("onboarding"));
+        assert_eq!(start_route(false, true, false, false), None);
     }
 }

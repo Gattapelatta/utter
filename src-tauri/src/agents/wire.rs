@@ -1,4 +1,4 @@
-//! What `utter-agent` and Utter say to each other over a Unix socket: one JSON line from the
+//! What `utter-agent` and Utter say to each other over a Unix socket (a named pipe on Windows): one JSON line from the
 //! helper, and — for a permission request only — one JSON line back.
 //!
 //! This file is also compiled into the `utter-agent` binary (`#[path]`), so it uses nothing from
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// Tests (and only tests) point the helper and Utter at another socket.
+/// Tests (and only tests) point the helper and Utter at another socket or pipe.
 pub const SOCKET_ENV: &str = "UTTER_AGENT_SOCKET";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,13 +57,29 @@ impl Reply {
     }
 }
 
-/// `<app data>/agents.sock` — the same folder Tauri gives Utter (`app.utter.desktop`).
-pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os(SOCKET_ENV) {
-        return PathBuf::from(path);
+/// The user's folder.
+pub fn home_dir() -> PathBuf {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
+}
+
+/// Where Utter listens.
+pub fn endpoint() -> std::io::Result<PathBuf> {
+    match std::env::var_os(SOCKET_ENV) {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => default_endpoint(),
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/app.utter.desktop/agents.sock")
+}
+
+/// `<app data>/agents.sock` — the same folder Tauri gives Utter (`app.utter.desktop`).
+#[cfg(not(windows))]
+fn default_endpoint() -> std::io::Result<PathBuf> {
+    Ok(home_dir().join("Library/Application Support/app.utter.desktop/agents.sock"))
+}
+
+#[cfg(windows)]
+fn default_endpoint() -> std::io::Result<PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// What the `PermissionRequest` hook prints for Claude Code. `None` = print nothing (no decision).
@@ -196,15 +212,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Reply>(&reply).unwrap(), Reply::Allow { always: true });
     }
 
+    #[cfg(unix)]
     #[test]
-    fn socket_path_follows_env() {
+    fn endpoint_follows_env() {
         // Only this test touches the variable.
         std::env::set_var(SOCKET_ENV, "/tmp/x.sock");
-        assert_eq!(socket_path(), std::path::PathBuf::from("/tmp/x.sock"));
+        assert_eq!(endpoint().unwrap(), std::path::PathBuf::from("/tmp/x.sock"));
         std::env::remove_var(SOCKET_ENV);
-        assert!(socket_path().ends_with("Library/Application Support/app.utter.desktop/agents.sock"));
+        assert!(endpoint().unwrap().ends_with("Library/Application Support/app.utter.desktop/agents.sock"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ancestors_of_this_process_start_with_its_parent() {
         let chain = ancestors(std::process::id() as i32);

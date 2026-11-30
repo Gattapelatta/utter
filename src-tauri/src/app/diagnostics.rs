@@ -61,7 +61,7 @@ pub fn report(settings: &Settings, log_dir: &Path) -> String {
     let settings_json = serde_json::to_string_pretty(settings).unwrap_or_default();
     redact(&format!(
         "Utter {}\nOS: {} {}\n\nSettings:\n{}\n\nLog (last {} lines):\n{}\n",
-        env!("CARGO_PKG_VERSION"),
+        crate::platform::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
         settings_json,

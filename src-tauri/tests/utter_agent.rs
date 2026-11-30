@@ -1,4 +1,5 @@
 //! The `utter-agent` helper as agents run it: a separate process, a socket that may or may not answer.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;

@@ -14,7 +14,7 @@ use super::broker::Broker;
 use super::event::{parse_claude, parse_codex, parse_hook, Agent, EventKind, SessionKey};
 use super::install::{self, Detected};
 use super::registry::{AgentView, Card, Registry};
-use super::wire::{Request, Source};
+use super::wire::{home_dir, Request, Source};
 use crate::app::overlay_rest::Rect;
 use crate::app::tray::Lang;
 use crate::settings::{AgentSettings, Settings};
@@ -74,8 +74,19 @@ fn point_link(link: &Path, helper: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(".utter-agent.new");
     let _ = std::fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(helper, &tmp).map_err(|e| e.to_string())?;
+    symlink(helper, &tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, link).map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn symlink(to: &str, at: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
+}
+
+/// Links may need special rights on Windows: Utter keeps a copy of the helper there instead.
+#[cfg(not(unix))]
+fn symlink(_to: &str, _at: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Kept next to the link (not in the settings, which the page saves whole): Codex has run a hook.
@@ -118,10 +129,20 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 /// Writes through a symlink (dotfile managers keep these files as links), atomically, keeping
 /// the file's permissions: these files may hold tokens (review 2026-11-10).
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mode = std::fs::metadata(&real).ok().map(|m| m.permissions().mode() & 0o7777);
+    let mode = file_mode(&real);
     crate::settings::write_atomic_mode(&real, text.as_bytes(), mode).map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn file_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn file_mode(_path: &Path) -> Option<u32> {
+    None
 }
 
 fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
@@ -241,10 +262,6 @@ pub fn apply_in(
     }
     let kept = None;
     (status_in(home, helper, s, detected), kept)
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
 /// A path the hooks may point at: not the disk image and not macOS's temporary copy of an app
@@ -529,12 +546,12 @@ pub use glue::*;
 
 mod glue {
     use super::*;
-    use crate::agents::{host, wire};
+    use crate::agents::{host, transport, wire};
     use crate::app::commands::AppState;
     use crate::app::orchestrator::AppStatus;
     use crate::app::{overlay, overlay_rest, tray};
     use tauri::{AppHandle, Emitter, Manager, State};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
     /// Managed by the app: the service's state.
     pub struct Agents {
@@ -594,27 +611,17 @@ mod glue {
     }
 
     async fn listen(app: AppHandle, core: Arc<Core>) {
-        let path = wire::socket_path();
-        // A socket file left by a crashed Utter would make bind fail.
-        let _ = std::fs::remove_file(&path);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let listener = match tokio::net::UnixListener::bind(&path) {
+        let mut listener = match wire::endpoint().and_then(|path| transport::Listener::bind(&path)) {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!("agents socket not opened: {e}");
                 return;
             }
         };
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
         tracing::info!("agents socket open");
         loop {
             match listener.accept().await {
-                Ok((stream, _)) => {
+                Ok(stream) => {
                     tauri::async_runtime::spawn(connection(app.clone(), core.clone(), stream));
                 }
                 // A persistent error (out of file descriptors) must not spin a core (review 2026-11-10).
@@ -633,8 +640,11 @@ mod glue {
         }
     }
 
-    async fn connection(app: AppHandle, core: Arc<Core>, stream: tokio::net::UnixStream) {
-        let (read, mut write) = stream.into_split();
+    async fn connection<S>(app: AppHandle, core: Arc<Core>, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (read, mut write) = tokio::io::split(stream);
         let mut line = String::new();
         let mut reader = BufReader::new(read.take(LINE_MAX));
         if reader.read_line(&mut line).await.is_err() {
@@ -930,6 +940,7 @@ mod tests {
     }
 
 
+    #[cfg(unix)]
     #[test]
     fn apply_settings_on_off_round_trip() {
         let home = home();
@@ -962,6 +973,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&config).unwrap(), config_before);
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_migrates_from_notify() {
         // Before 2026-11-13 Utter sat first in Codex's `notify` and chained the previous command.
@@ -977,6 +989,7 @@ mod tests {
         assert!(home.path().join(".codex/hooks.json").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_link_follows_a_moved_helper() {
         let home = home();
@@ -990,6 +1003,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&hooks).unwrap(), text, "the hooks' text, and so Codex's trust, stays");
     }
 
+    #[cfg(unix)]
     #[test]
     fn creates_missing_agent_files() {
         let home = home();
@@ -1021,6 +1035,7 @@ mod tests {
         assert!(!home.path().join(".codex").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_through_a_symlinked_settings_file() {
         // Dotfile managers keep ~/.claude/settings.json as a link: the link must stay a link.
@@ -1156,6 +1171,7 @@ mod tests {
         assert!(stable_helper("/Users/me/Desktop/Translate/src-tauri/target/release/bundle/macos/Utter.app/Contents/MacOS/utter-agent"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_keeps_file_mode() {
         // ~/.claude/settings.json may hold tokens (env, MCP): a 0600 file stays 0600.
