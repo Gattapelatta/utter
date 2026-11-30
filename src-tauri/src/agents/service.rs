@@ -12,7 +12,8 @@ use tokio::sync::oneshot;
 pub use super::broker::Reply;
 use super::broker::Broker;
 use super::event::{parse_claude, parse_codex, parse_hook, Agent, EventKind, SessionKey};
-use super::install::{self, Detected};
+use super::helper_copy;
+use super::install::{self, Detected, HookStyle};
 use super::registry::{AgentView, Card, Registry};
 use super::wire::{home_dir, Request, Source};
 use crate::app::overlay_rest::Rect;
@@ -117,10 +118,14 @@ fn remove_link(link: &Path) {
     }
 }
 
+/// A UTF-8 mark at the start of a file (some Windows editors put it there): JSON and TOML readers
+/// do not take it. [`read`] leaves it out, [`write`] keeps it.
+const BOM: &str = "\u{feff}";
+
 /// `Ok(None)`: no file.
 fn read(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
-        Ok(t) => Ok(Some(t)),
+        Ok(t) => Ok(Some(t.strip_prefix(BOM).map(str::to_string).unwrap_or(t))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -131,6 +136,8 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 fn write(path: &Path, text: &str) -> Result<(), String> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mode = file_mode(&real);
+    let marked = std::fs::read(&real).is_ok_and(|now| now.starts_with(BOM.as_bytes()));
+    let text = if marked { format!("{BOM}{text}") } else { text.to_string() };
     crate::settings::write_atomic_mode(&real, text.as_bytes(), mode).map_err(|e| e.to_string())
 }
 
@@ -156,10 +163,11 @@ fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
         Err(e) => Link::Broken(e),
         Ok(text) => {
             let text = text.unwrap_or_default();
-            if install::claude_installed(&text, helper) {
+            let style = HookStyle::current();
+            if install::claude_installed(&text, helper, style) {
                 Link::On
             } else {
-                match install::claude_install(Some(&text), helper) {
+                match install::claude_install(Some(&text), helper, style) {
                     Err(install::InstallError::Corrupt(e)) => Link::Broken(e),
                     Ok(_) => Link::Broken("not connected".into()),
                 }
@@ -213,12 +221,17 @@ pub fn apply_in(
     detected: Detected,
 ) -> (AgentsStatus, Option<Vec<String>>) {
     let claude = claude_file(home);
+    let style = HookStyle::current();
+    let mut claude_error = None;
     if let Ok(text) = read(&claude) {
         if s.claude_code && detected.claude_code {
             let current = text.unwrap_or_default();
-            if !install::claude_installed(&current, helper) {
-                if let Ok(out) = install::claude_install(Some(&current), helper) {
-                    let _ = write(&claude, &out).map_err(|e| tracing::warn!("claude settings not written: {e}"));
+            if !install::claude_installed(&current, helper, style) {
+                if let Ok(out) = install::claude_install(Some(&current), helper, style) {
+                    if let Err(e) = write(&claude, &out) {
+                        tracing::warn!("claude settings not written: {e}");
+                        claude_error = Some(e);
+                    }
                 }
             }
         } else if let Some(current) = text.filter(|t| t.contains(MARK)) {
@@ -230,7 +243,8 @@ pub fn apply_in(
     let link = codex_helper_link(home);
     let link_text = link.to_string_lossy().into_owned();
     let hooks = codex_file(home);
-    if s.codex && detected.codex {
+    // Windows: not until its command is there (the link above is the Mac's way).
+    if s.codex && detected.codex && !cfg!(windows) {
         if let Err(e) = point_link(&link, helper) {
             tracing::warn!("codex helper link not made: {e}");
         }
@@ -252,25 +266,57 @@ pub fn apply_in(
         }
         remove_link(&link);
     }
-    // Before 2026-11-13 Utter sat in Codex's `notify`: give it back as it was.
+    // Before 2026-11-13 Utter sat in Codex's `notify`: give it back as it was (never on Windows).
     let config = codex_config_file(home);
     if let Ok(Some(current)) = read(&config) {
-        if current.contains(MARK) {
+        if current.contains(MARK) && !cfg!(windows) {
             let out = install::codex_uninstall(&current, prev.as_deref());
             let _ = write(&config, &out).map_err(|e| tracing::warn!("codex config not written: {e}"));
         }
     }
     let kept = None;
-    (status_in(home, helper, s, detected), kept)
+    let mut status = status_in(home, helper, s, detected);
+    if let (Link::Broken(why), Some(e)) = (&mut status.claude_code, claude_error) {
+        *why = e;
+    }
+    (status, kept)
 }
 
 /// A path the hooks may point at: not the disk image and not macOS's temporary copy of an app
 /// opened from Downloads (AppTranslocation) — both vanish (review 2026-11-10).
+/// (The Mac's question: on Windows the hooks always run the copy in the user's folder.)
 pub fn stable_helper(path: &str) -> bool {
     !path.starts_with("/Volumes/") && !path.contains("/AppTranslocation/")
 }
 
+/// Windows: brings the copy the hooks run up to date. An earlier copy still works (the protocol
+/// is the same), so a failure only goes to the log.
+fn refresh_helper() {
+    if !cfg!(windows) {
+        return;
+    }
+    let home = home_dir();
+    let Some(src) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("utter-agent.exe"))) else { return };
+    if home.as_os_str().is_empty() {
+        tracing::warn!("no user folder: no helper copy");
+        return;
+    }
+    match helper_copy::refresh(&src, &helper_copy::path(&home)) {
+        Ok(outcome) => tracing::info!(?outcome, "helper copy"),
+        Err(e) => tracing::warn!("helper copy not updated: {e}"),
+    }
+}
+
+/// The copy in the user's folder (see `helper_copy`).
+#[cfg(windows)]
+fn helper_path() -> Option<String> {
+    let home = home_dir();
+    let path = helper_copy::path(&home);
+    (!home.as_os_str().is_empty() && path.is_file()).then(|| path.to_string_lossy().into_owned())
+}
+
 /// `utter-agent` next to Utter's own binary, if the hooks may point at it.
+#[cfg(not(windows))]
 fn helper_path() -> Option<String> {
     let path = std::env::current_exe().ok()?.parent()?.join("utter-agent");
     let path = path.exists().then(|| path.to_string_lossy().into_owned())?;
@@ -284,6 +330,7 @@ fn helper_path() -> Option<String> {
 /// Applies the agents part of the settings to the agents' files; returns the settings with
 /// Codex's previous `notify` up to date. Called at startup and before every settings save.
 pub fn reconcile(mut next: Settings) -> Settings {
+    refresh_helper();
     let Some(helper) = helper_path() else {
         tracing::warn!("utter-agent not found next to Utter: agents not connected");
         return next;

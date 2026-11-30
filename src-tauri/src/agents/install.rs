@@ -31,6 +31,53 @@ pub struct Detected {
 
 // ---------- Claude Code: ~/.claude/settings.json ----------
 
+/// How a hook starts the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookStyle {
+    /// A line for `sh` (the Mac).
+    Shell,
+    /// The program and its arguments, started without a shell (Windows: which shell runs a line
+    /// there depends on what is installed).
+    Exec,
+}
+
+impl HookStyle {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            HookStyle::Exec
+        } else {
+            HookStyle::Shell
+        }
+    }
+}
+
+/// What a hook runs: a line, or with `args` a program and its arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookCommand {
+    pub command: String,
+    pub args: Option<Vec<String>>,
+}
+
+impl HookCommand {
+    fn line(command: String) -> Self {
+        HookCommand { command, args: None }
+    }
+
+    fn matches(&self, hook: &Value) -> bool {
+        let args = self.args.as_ref().map(|a| json!(a));
+        hook.get("command").and_then(Value::as_str) == Some(self.command.as_str()) && hook.get("args") == args.as_ref()
+    }
+}
+
+pub fn claude_hook(helper: &str, event: &str, style: HookStyle) -> HookCommand {
+    match style {
+        HookStyle::Shell => HookCommand::line(claude_command(helper, event)),
+        HookStyle::Exec => {
+            HookCommand { command: helper.to_string(), args: Some(vec!["claude".to_string(), event.to_string()]) }
+        }
+    }
+}
+
 /// Does nothing (exit 0, no output) when the helper is gone — Utter.app trashed or moved — so
 /// Claude Code never shows a hook error for it (review 2026-11-10).
 fn claude_command(helper: &str, event: &str) -> String {
@@ -92,7 +139,7 @@ fn ends_line(current: Option<&str>) -> bool {
 /// reference, 2026-11-13).
 struct HookSet<'a> {
     events: &'a [&'a str],
-    command: &'a dyn Fn(&str) -> String,
+    command: &'a dyn Fn(&str) -> HookCommand,
     steps_matcher: &'a str,
 }
 
@@ -102,7 +149,11 @@ fn hooks_install(current: Option<&str>, set: &HookSet) -> Result<String, Install
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or_else(|| InstallError::Corrupt("`hooks` is not an object".into()))?;
     for event in set.events {
-        let mut hook = json!({"type": "command", "command": (set.command)(event)});
+        let run = (set.command)(event);
+        let mut hook = json!({"type": "command", "command": run.command});
+        if let Some(args) = run.args {
+            hook["args"] = json!(args);
+        }
         if *event == "PermissionRequest" {
             hook["timeout"] = json!(PERMISSION_TIMEOUT);
         }
@@ -131,7 +182,7 @@ fn hooks_installed(current: &str, set: &HookSet) -> bool {
             .is_some_and(|groups| {
                 groups.iter().any(|g| {
                     let ours = g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
-                        hs.iter().any(|h| h.get("command").and_then(Value::as_str) == Some(wanted.as_str()))
+                        hs.iter().any(|h| wanted.matches(h))
                     });
                     // An older Utter's `PostToolUse` matcher missed tools: rewrite it (spec 2026-11-13 §3.3).
                     ours && (*event != "PostToolUse" || g.get("matcher").and_then(Value::as_str) == Some(set.steps_matcher))
@@ -146,22 +197,22 @@ fn hooks_uninstall(current: &str) -> Result<String, InstallError> {
     Ok(to_text(settings, ends_line(Some(current))))
 }
 
-fn claude_set(helper: &str) -> impl Fn(&str) -> String + '_ {
-    move |event| claude_command(helper, event)
+fn claude_set(helper: &str, style: HookStyle) -> impl Fn(&str) -> HookCommand + '_ {
+    move |event| claude_hook(helper, event, style)
 }
 
 /// Adds Utter's hook to every event in `CLAUDE_EVENTS` (replacing an older one, e.g. after the app moved).
-pub fn claude_install(current: Option<&str>, helper: &str) -> Result<String, InstallError> {
-    hooks_install(current, &HookSet { events: &CLAUDE_EVENTS, command: &claude_set(helper), steps_matcher: STEPS_MATCHER })
+pub fn claude_install(current: Option<&str>, helper: &str, style: HookStyle) -> Result<String, InstallError> {
+    hooks_install(current, &HookSet { events: &CLAUDE_EVENTS, command: &claude_set(helper, style), steps_matcher: STEPS_MATCHER })
 }
 
 pub fn claude_uninstall(current: &str) -> Result<String, InstallError> {
     hooks_uninstall(current)
 }
 
-/// Every event has Utter's hook with exactly this helper path.
-pub fn claude_installed(current: &str, helper: &str) -> bool {
-    hooks_installed(current, &HookSet { events: &CLAUDE_EVENTS, command: &claude_set(helper), steps_matcher: STEPS_MATCHER })
+/// Every event has Utter's hook with exactly this helper path, started this way.
+pub fn claude_installed(current: &str, helper: &str, style: HookStyle) -> bool {
+    hooks_installed(current, &HookSet { events: &CLAUDE_EVENTS, command: &claude_set(helper, style), steps_matcher: STEPS_MATCHER })
 }
 
 // ---------- Codex: its hooks in ~/.codex/hooks.json ----------
@@ -181,8 +232,8 @@ fn codex_command(link: &str, event: &str) -> String {
     }
 }
 
-fn codex_set(link: &str) -> impl Fn(&str) -> String + '_ {
-    move |event| codex_command(link, event)
+fn codex_set(link: &str) -> impl Fn(&str) -> HookCommand + '_ {
+    move |event| HookCommand::line(codex_command(link, event))
 }
 
 pub fn codex_hooks_install(current: Option<&str>, link: &str) -> Result<String, InstallError> {
@@ -376,9 +427,17 @@ pub fn codex_installed(current: &str, helper: &str) -> bool {
     matches!(read_notify(current), Ok(Some((v, ..))) if v.first().map(String::as_str) == Some(helper) && v.get(1).map(String::as_str) == Some("codex"))
 }
 
-// ---------- Which agents are on this Mac ----------
+// ---------- Which agents are on this computer ----------
+
+/// Windows: only the agents' own folders tell (programs may be anywhere there).
+pub fn detect_folders(home: &Path) -> Detected {
+    Detected { claude_code: home.join(".claude").is_dir(), codex: home.join(".codex").is_dir() }
+}
 
 pub fn detect(home: &Path) -> Detected {
+    if cfg!(windows) {
+        return detect_folders(home);
+    }
     let user_apps = home.join("Applications");
     let mut found = detect_in(home, Path::new("/Applications"));
     found.claude_code |= user_apps.join("Claude.app").exists();

@@ -2,6 +2,77 @@
 //! never changes, the installer never meets a helper at work, and without Utter it still runs
 //! and does nothing.
 
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyOutcome {
+    Unchanged,
+    Updated,
+}
+
+/// The copy for this user: one for both agents.
+pub fn path(home: &Path) -> PathBuf {
+    home.join(".utter").join("bin").join("utter-agent.exe")
+}
+
+/// Helpers an earlier start replaced while they were at work. A busy one stays till the next start.
+fn remove_old(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name.starts_with("utter-agent.old-") || name.starts_with("utter-agent.new-")) && name.ends_with(".exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Puts `fresh` in the place of `dst`. Windows lets a running program be renamed, not overwritten,
+/// so the old one steps aside first; if `fresh` cannot take its place, the old one comes back.
+fn swap(fresh: &Path, dst: &Path, old: &Path) -> std::io::Result<()> {
+    let had = dst.exists();
+    if had {
+        std::fs::rename(dst, old)?;
+    }
+    if let Err(e) = std::fs::rename(fresh, dst) {
+        if had {
+            let _ = std::fs::rename(old, dst);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Makes the copy at `dst` the same as `src`. On an error the earlier copy stays as it was.
+pub fn refresh(src: &Path, dst: &Path) -> Result<CopyOutcome, String> {
+    let bytes = std::fs::read(src).map_err(|e| format!("read the new helper: {e}"))?;
+    let dir = dst.parent().ok_or("no folder")?;
+    remove_old(dir);
+    if std::fs::read(dst).is_ok_and(|current| current == bytes) {
+        return Ok(CopyOutcome::Unchanged);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("make the folder: {e}"))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mark = format!("{}-{now}", std::process::id());
+    let fresh = dir.join(format!("utter-agent.new-{mark}.exe"));
+    let old = dir.join(format!("utter-agent.old-{mark}.exe"));
+    let done = write_whole(&fresh, &bytes).and_then(|()| swap(&fresh, dst, &old));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(format!("replace the helper: {e}"));
+    }
+    let _ = std::fs::remove_file(&old);
+    Ok(CopyOutcome::Updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
