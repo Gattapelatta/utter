@@ -3,6 +3,7 @@
 pub mod event;
 pub mod plan;
 pub mod install;
+pub mod helper_copy;
 pub mod host;
 pub mod wire;
 pub mod client;

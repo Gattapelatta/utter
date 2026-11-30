@@ -394,6 +394,7 @@ fn detect_in(home: &Path, apps: &Path) -> Detected {
 
 #[cfg(test)]
 mod tests {
+    use super::HookStyle::{Exec, Shell};
     use super::*;
     use serde_json::{json, Value};
 
@@ -418,24 +419,24 @@ mod tests {
     #[test]
     fn old_steps_matcher_counts_as_not_installed() {
         // Spec 2026-11-13 §3.3: an older Utter's hook missed `wrap_up`; it must be rewritten on launch.
-        let new = claude_install(None, HELPER).unwrap();
+        let new = claude_install(None, HELPER, Shell).unwrap();
         assert!(new.contains("mcp__ccd_turn__wrap_up"));
         let old = new.replace("|mcp__ccd_turn__wrap_up", "");
-        assert!(!claude_installed(&old, HELPER));
-        assert!(claude_installed(&claude_install(Some(&old), HELPER).unwrap(), HELPER));
+        assert!(!claude_installed(&old, HELPER, Shell));
+        assert!(claude_installed(&claude_install(Some(&old), HELPER, Shell).unwrap(), HELPER, Shell));
     }
 
     #[test]
     fn claude_install_creates_file_when_missing() {
-        let out = json_of(&claude_install(None, HELPER).unwrap());
+        let out = json_of(&claude_install(None, HELPER, Shell).unwrap());
         for event in CLAUDE_EVENTS {
             assert_eq!(commands(&out, event), vec![claude_command(HELPER, event)], "{event}");
         }
         let perm = &out["hooks"]["PermissionRequest"][0]["hooks"][0];
         assert_eq!(perm["timeout"], 120);
-        assert!(claude_installed(&out.to_string(), HELPER));
+        assert!(claude_installed(&out.to_string(), HELPER, Shell));
         // An empty file is the same as no file.
-        assert!(claude_installed(&claude_install(Some("  \n"), HELPER).unwrap(), HELPER));
+        assert!(claude_installed(&claude_install(Some("  \n"), HELPER, Shell).unwrap(), HELPER, Shell));
     }
 
     #[test]
@@ -446,7 +447,7 @@ mod tests {
             "permissions": {"allow": ["Bash(ls)"]}
         })
         .to_string();
-        let out = json_of(&claude_install(Some(&current), HELPER).unwrap());
+        let out = json_of(&claude_install(Some(&current), HELPER, Shell).unwrap());
         assert_eq!(commands(&out, "Stop"), vec!["say done".to_string(), claude_command(HELPER, "Stop")]);
         assert_eq!(out["model"], "opus");
         assert_eq!(out["permissions"]["allow"][0], "Bash(ls)");
@@ -455,23 +456,23 @@ mod tests {
     #[test]
     fn claude_install_keeps_key_order() {
         let current = r#"{"zeta": 1, "alpha": 2}"#;
-        let out = claude_install(Some(current), HELPER).unwrap();
+        let out = claude_install(Some(current), HELPER, Shell).unwrap();
         assert!(out.find("zeta").unwrap() < out.find("alpha").unwrap());
     }
 
     #[test]
     fn claude_install_is_idempotent() {
-        let once = claude_install(None, HELPER).unwrap();
-        let twice = claude_install(Some(&once), HELPER).unwrap();
+        let once = claude_install(None, HELPER, Shell).unwrap();
+        let twice = claude_install(Some(&once), HELPER, Shell).unwrap();
         assert_eq!(once, twice);
     }
 
     #[test]
     fn claude_reinstall_updates_moved_helper_path() {
-        let old = claude_install(None, HELPER).unwrap();
-        assert!(!claude_installed(&old, MOVED));
-        let out = claude_install(Some(&old), MOVED).unwrap();
-        assert!(claude_installed(&out, MOVED));
+        let old = claude_install(None, HELPER, Shell).unwrap();
+        assert!(!claude_installed(&old, MOVED, Shell));
+        let out = claude_install(Some(&old), MOVED, Shell).unwrap();
+        assert!(claude_installed(&out, MOVED, Shell));
         assert!(!out.contains(HELPER));
     }
 
@@ -481,11 +482,11 @@ mod tests {
             {"hooks": [{"type": "command", "command": "say done"}]}
         ]}})
         .to_string();
-        let installed = claude_install(Some(&current), HELPER).unwrap();
+        let installed = claude_install(Some(&current), HELPER, Shell).unwrap();
         let out = json_of(&claude_uninstall(&installed).unwrap());
         assert_eq!(out, json_of(&current));
         // Nothing but ours → the `hooks` key goes away.
-        let out = json_of(&claude_uninstall(&claude_install(Some("{\"a\":1}"), HELPER).unwrap()).unwrap());
+        let out = json_of(&claude_uninstall(&claude_install(Some("{\"a\":1}"), HELPER, Shell).unwrap()).unwrap());
         assert_eq!(out, json!({"a": 1}));
     }
 
@@ -493,18 +494,18 @@ mod tests {
     fn a_file_without_a_final_newline_comes_back_without_one() {
         // Live check 2026-11-10: off → the user's file came back with one extra newline.
         let current = "{\n  \"model\": \"opus\"\n}";
-        let installed = claude_install(Some(current), HELPER).unwrap();
+        let installed = claude_install(Some(current), HELPER, Shell).unwrap();
         assert!(!installed.ends_with('\n'));
         assert_eq!(claude_uninstall(&installed).unwrap(), current);
         // A new file ends with a newline, like any text file.
-        assert!(claude_install(None, HELPER).unwrap().ends_with('\n'));
+        assert!(claude_install(None, HELPER, Shell).unwrap().ends_with('\n'));
     }
 
     #[test]
     fn claude_partial_install_is_not_installed() {
-        let mut v = json_of(&claude_install(None, HELPER).unwrap());
+        let mut v = json_of(&claude_install(None, HELPER, Shell).unwrap());
         v["hooks"].as_object_mut().unwrap().remove("Stop");
-        assert!(!claude_installed(&v.to_string(), HELPER));
+        assert!(!claude_installed(&v.to_string(), HELPER, Shell));
     }
 
     // The shell form only: on Windows Claude Code starts the helper without a shell.
@@ -512,7 +513,7 @@ mod tests {
     #[test]
     fn claude_hook_does_nothing_without_helper() {
         // Review 2026-11-10: Utter.app trashed → the hook must not fail every Claude Code event.
-        let out = json_of(&claude_install(None, "/nonexistent/utter-agent").unwrap());
+        let out = json_of(&claude_install(None, "/nonexistent/utter-agent", Shell).unwrap());
         let cmd = commands(&out, "Stop")[0].clone();
         let run = std::process::Command::new("/bin/sh").args(["-c", &cmd]).output().unwrap();
         assert!(run.status.success());
@@ -521,12 +522,72 @@ mod tests {
     }
 
     #[test]
+    fn exec_style_needs_no_shell() {
+        // Windows (spec 2026-12-01 §5.3): Claude Code starts the program itself, so spaces and
+        // Cyrillic in the path need no quotes and Git Bash is not needed.
+        let h = r"C:\Users\Иван Петров\.utter\bin\utter-agent.exe";
+        let out = claude_install(None, h, Exec).unwrap();
+        let v = json_of(&out);
+        for event in CLAUDE_EVENTS {
+            let hook = &v["hooks"][event][0]["hooks"][0];
+            assert_eq!(hook["type"], "command");
+            assert_eq!(hook["command"], h);
+            assert_eq!(hook["args"], json!(["claude", event]));
+        }
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 120);
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], STEPS_MATCHER);
+        assert!(claude_installed(&out, h, Exec));
+        assert!(!claude_installed(&out, h, Shell));
+        // The arguments count too, and a second time adds nothing.
+        assert!(!claude_installed(&out.replace("\"Stop\"\n", "\"Other\"\n"), h, Exec));
+        assert_eq!(claude_install(Some(&out), h, Exec).unwrap(), out);
+        assert_eq!(json_of(&claude_uninstall(&out).unwrap()), json!({}));
+    }
+
+    #[test]
+    fn shell_style_is_unchanged() {
+        let v = json_of(&claude_install(None, HELPER, Shell).unwrap());
+        let hook = &v["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(*hook, json!({"type": "command", "command": format!("[ -x \"{HELPER}\" ] && \"{HELPER}\" claude Stop || true")}));
+        assert_eq!(HookStyle::current(), if cfg!(windows) { Exec } else { Shell });
+    }
+
+    #[test]
+    fn crlf_settings_keep_foreign_hooks() {
+        // A file saved by a Windows editor.
+        let foreign = json!({"type": "command", "command": "C:\\tools\\say.exe", "args": ["done"]});
+        let before = json!({"model": "opus", "hooks": {"Stop": [{"hooks": [foreign]}]}});
+        let current = serde_json::to_string_pretty(&before).unwrap().replace('\n', "\r\n");
+        for style in [Shell, Exec] {
+            let once = claude_install(Some(&current), HELPER, style).unwrap();
+            let out = claude_install(Some(&once), HELPER, style).unwrap();
+            assert_eq!(out, once);
+            let v = json_of(&out);
+            let stop: Vec<&Value> =
+                v["hooks"]["Stop"].as_array().unwrap().iter().flat_map(|g| g["hooks"].as_array().unwrap()).collect();
+            assert_eq!(stop.len(), 2);
+            assert_eq!(*stop[0], foreign);
+            assert_eq!(json_of(&claude_uninstall(&out).unwrap()), before);
+        }
+    }
+
+    #[test]
+    fn windows_finds_agents_by_their_folders() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(detect_folders(home.path()), Detected { claude_code: false, codex: false });
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        assert_eq!(detect_folders(home.path()), Detected { claude_code: true, codex: false });
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        assert_eq!(detect_folders(home.path()), Detected { claude_code: true, codex: true });
+    }
+
+    #[test]
     fn claude_corrupt_json_is_error() {
-        assert!(matches!(claude_install(Some("{oops"), HELPER), Err(InstallError::Corrupt(_))));
-        assert!(matches!(claude_install(Some("[1,2]"), HELPER), Err(InstallError::Corrupt(_))));
-        assert!(matches!(claude_install(Some(r#"{"hooks": 5}"#), HELPER), Err(InstallError::Corrupt(_))));
+        assert!(matches!(claude_install(Some("{oops"), HELPER, Shell), Err(InstallError::Corrupt(_))));
+        assert!(matches!(claude_install(Some("[1,2]"), HELPER, Shell), Err(InstallError::Corrupt(_))));
+        assert!(matches!(claude_install(Some(r#"{"hooks": 5}"#), HELPER, Shell), Err(InstallError::Corrupt(_))));
         assert!(matches!(claude_uninstall("{oops"), Err(InstallError::Corrupt(_))));
-        assert!(!claude_installed("{oops", HELPER));
+        assert!(!claude_installed("{oops", HELPER, Shell));
     }
 
     fn notify_of(text: &str) -> Vec<String> {

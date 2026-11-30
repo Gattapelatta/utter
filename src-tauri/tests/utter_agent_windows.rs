@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use utter_lib::agents::helper_copy::{self, CopyOutcome};
+use utter_lib::agents::install::{claude_install, HookStyle};
 use utter_lib::agents::transport::{wait_closed, Listener};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_utter-agent");
@@ -83,4 +85,64 @@ fn without_utter_it_is_silent_and_logs_why() {
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.ends_with(" claude PermissionRequest connect 2\n"), "{log}");
     assert!(!log.contains("secret-payload"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claude_hook_runs_from_any_home() {
+    // As Claude Code does it: the hook's `command` with its `args`, no shell between them.
+    let (path, root) = (pipe("hook"), tempfile::tempdir().unwrap());
+    let home = root.path().join("Иван Петров");
+    let copy = helper_copy::path(&home);
+    assert_eq!(helper_copy::refresh(Path::new(HELPER), &copy), Ok(CopyOutcome::Updated));
+    let settings = claude_install(None, &copy.to_string_lossy(), HookStyle::current()).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    let hook = &settings["hooks"]["Stop"][0]["hooks"][0];
+    let args: Vec<&str> = hook["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+
+    let server = tokio::spawn(serve(Listener::bind(&path).unwrap(), Duration::ZERO, None));
+    let mut child = Command::new(hook["command"].as_str().unwrap())
+        .args(args)
+        .env("UTTER_AGENT_SOCKET", &path)
+        .env("LOCALAPPDATA", root.path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(r#"{"session_id":"a"}"#.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    let req = server.await.unwrap();
+    assert_eq!((req["source"].as_str(), req["event"].as_str()), (Some("claude"), Some("Stop")));
+}
+
+#[test]
+fn refresh_replaces_a_running_helper() {
+    let home = tempfile::tempdir().unwrap();
+    let copy = helper_copy::path(home.path());
+    helper_copy::refresh(Path::new(HELPER), &copy).unwrap();
+    let start = || {
+        Command::new(&copy)
+            .args(["claude", "Stop"])
+            .env("UTTER_AGENT_SOCKET", pipe("running"))
+            .env("LOCALAPPDATA", home.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    // At work: it waits for its input.
+    let mut old = start();
+    // A newer helper: bytes after the end of a program change nothing in how it runs.
+    let newer = home.path().join("newer.exe");
+    let mut bytes = std::fs::read(HELPER).unwrap();
+    bytes.push(0);
+    std::fs::write(&newer, &bytes).unwrap();
+    assert_eq!(helper_copy::refresh(&newer, &copy), Ok(CopyOutcome::Updated));
+    assert!(old.try_wait().unwrap().is_none(), "the helper at work goes on");
+    assert!(std::fs::read(&copy).unwrap() == bytes);
+    let mut new = start();
+    drop(new.stdin.take());
+    assert!(new.wait().unwrap().success());
+    drop(old.stdin.take());
+    assert!(old.wait().unwrap().success());
+    // The old file could not go while it ran; the next start takes it away.
+    assert_eq!(helper_copy::refresh(&newer, &copy), Ok(CopyOutcome::Unchanged));
+    assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
 }

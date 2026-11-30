@@ -930,6 +930,7 @@ mod glue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::install::HookStyle;
     use crate::agents::wire::{Request, Source};
     use serde_json::json;
 
@@ -966,7 +967,7 @@ mod tests {
         assert_eq!(status.claude_code, Link::On);
         assert_eq!(status.codex, Link::On);
         assert_eq!(prev, None);
-        assert!(install::claude_installed(&std::fs::read_to_string(&claude).unwrap(), HELPER));
+        assert!(install::claude_installed(&std::fs::read_to_string(&claude).unwrap(), HELPER, HookStyle::current()));
         let link = codex_helper_link(home.path());
         assert!(install::codex_hooks_installed(&std::fs::read_to_string(&hooks).unwrap(), &link.to_string_lossy()));
         assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(HELPER));
@@ -1036,6 +1037,80 @@ mod tests {
     }
 
     #[test]
+    fn bom_is_kept() {
+        // Notepad and PowerShell 5.1 may put a UTF-8 mark first.
+        const BOM: &[u8] = b"\xEF\xBB\xBF";
+        let home = home();
+        let claude = home.path().join(".claude/settings.json");
+        std::fs::write(&claude, [BOM, b"{\r\n  \"model\": \"opus\"\r\n}\r\n"].concat()).unwrap();
+        let json_after = |claude: &Path| {
+            let bytes = std::fs::read(claude).unwrap();
+            let rest = bytes.strip_prefix(BOM).expect("the mark is kept");
+            serde_json::from_slice::<serde_json::Value>(rest).expect("one mark, then JSON")
+        };
+        let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
+        assert_eq!(status.claude_code, Link::On);
+        assert_eq!(json_after(&claude)["model"], "opus");
+        let (status, _) = apply_in(home.path(), HELPER, &on(false, false), None, BOTH);
+        assert_eq!(status.claude_code, Link::Off);
+        assert_eq!(json_after(&claude), json!({"model": "opus"}));
+    }
+
+    #[test]
+    fn corrupt_file_with_bom_is_untouched() {
+        let home = home();
+        let claude = home.path().join(".claude/settings.json");
+        std::fs::write(&claude, b"\xEF\xBB\xBF{oops").unwrap();
+        let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
+        assert!(matches!(status.claude_code, Link::Broken(_)));
+        assert_eq!(std::fs::read(&claude).unwrap(), b"\xEF\xBB\xBF{oops");
+    }
+
+    #[test]
+    fn a_failed_write_says_why() {
+        // The settings file's place is taken by a folder of the temporary file's name.
+        let home = home();
+        let claude = home.path().join(".claude/settings.json");
+        std::fs::write(&claude, "{}").unwrap();
+        for tmp in ["settings.json.tmp", "settings.json.mode.tmp"] {
+            std::fs::create_dir(home.path().join(".claude").join(tmp)).unwrap();
+        }
+        let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
+        let Link::Broken(why) = status.claude_code else { panic!("{:?}", status.claude_code) };
+        assert_ne!(why, "not connected", "the write's own error");
+        assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}");
+    }
+
+    /// Opened by another program: 0 — nobody else may even read it; 1 (FILE_SHARE_READ) — read, not replace.
+    #[cfg(windows)]
+    #[test]
+    fn locked_file_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for share in [0, 1] {
+            let home = home();
+            let claude = home.path().join(".claude/settings.json");
+            std::fs::write(&claude, "{}").unwrap();
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(share).open(&claude).unwrap();
+            let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
+            assert!(matches!(status.claude_code, Link::Broken(_)), "share {share}: {:?}", status.claude_code);
+            drop(lock);
+            assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}");
+            assert_eq!(std::fs::read_dir(home.path().join(".claude")).unwrap().count(), 1, "nothing left beside it");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_config_is_not_touched_on_windows() {
+        let home = home();
+        let config = home.path().join(".codex/config.toml");
+        std::fs::write(&config, "notify = [\"utter-agent\", \"codex\"]\n").unwrap();
+        apply_in(home.path(), HELPER, &on(true, true), None, BOTH);
+        apply_in(home.path(), HELPER, &on(false, false), None, BOTH);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "notify = [\"utter-agent\", \"codex\"]\n");
+    }
+
+    #[test]
     fn missing_agent_is_missing_and_untouched() {
         let home = tempfile::tempdir().unwrap();
         let none = Detected { claude_code: false, codex: false };
@@ -1056,7 +1131,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert!(install::claude_installed(&std::fs::read_to_string(&real).unwrap(), HELPER));
+        assert!(install::claude_installed(&std::fs::read_to_string(&real).unwrap(), HELPER, HookStyle::current()));
     }
 
     fn request(event: &str, payload: serde_json::Value) -> Request {
@@ -1191,7 +1266,7 @@ mod tests {
         std::fs::write(&claude, "{}").unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o600)).unwrap();
         apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
-        assert!(install::claude_installed(&std::fs::read_to_string(&claude).unwrap(), HELPER));
+        assert!(install::claude_installed(&std::fs::read_to_string(&claude).unwrap(), HELPER, HookStyle::current()));
         assert_eq!(std::fs::metadata(&claude).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
