@@ -1,0 +1,86 @@
+//! The `utter-agent` helper on Windows, as agents run it: a separate process and a named pipe.
+#![cfg(windows)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use utter_lib::agents::transport::{wait_closed, Listener};
+
+const HELPER: &str = env!("CARGO_BIN_EXE_utter-agent");
+const PERMISSION: &str = r#"{"session_id":"abc","cwd":"C:\\p","tool_name":"Bash","tool_input":{"command":"echo secret-payload Привет"}}"#;
+
+fn pipe(test: &str) -> PathBuf {
+    PathBuf::from(format!(r"\\.\pipe\utter-helper-test-{}-{test}", std::process::id()))
+}
+
+fn run(pipe: &Path, local: &Path, args: &[&str], stdin: &str) -> (Output, Duration) {
+    let start = Instant::now();
+    let mut child = Command::new(HELPER)
+        .args(args)
+        .env("UTTER_AGENT_SOCKET", pipe)
+        .env("LOCALAPPDATA", local)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out, start.elapsed())
+}
+
+/// Takes one event, answers it after `wait` if there is an answer, and returns the event.
+async fn serve(mut listener: Listener, wait: Duration, answer: Option<&str>) -> serde_json::Value {
+    let mut stream = BufReader::new(listener.accept().await.unwrap());
+    let mut line = String::new();
+    stream.read_line(&mut line).await.unwrap();
+    if let Some(answer) = answer {
+        tokio::time::sleep(wait).await;
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        wait_closed(&mut stream).await;
+    }
+    serde_json::from_str(&line).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_reaches_utter() {
+    let (path, local) = (pipe("event"), tempfile::tempdir().unwrap());
+    let server = tokio::spawn(serve(Listener::bind(&path).unwrap(), Duration::ZERO, None));
+    let (out, _) = run(&path, local.path(), &["claude", "Stop"], r#"{"session_id":"a","last_assistant_message":"Готово"}"#);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    let req = server.await.unwrap();
+    assert_eq!(req["event"], "Stop");
+    assert_eq!(req["payload"]["last_assistant_message"], "Готово");
+    assert!(!local.path().join("app.utter.desktop").exists(), "nothing failed, nothing logged");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_waits_for_the_answer() {
+    let (path, local) = (pipe("permission"), tempfile::tempdir().unwrap());
+    let answer = "{\"reply\":\"allow\",\"always\":false}\n";
+    let server = tokio::spawn(serve(Listener::bind(&path).unwrap(), Duration::from_millis(500), Some(answer)));
+    let (out, took) = run(&path, local.path(), &["claude", "PermissionRequest"], PERMISSION);
+    assert!(out.status.success());
+    assert!(took >= Duration::from_millis(500), "{took:?}");
+    let req = server.await.unwrap();
+    assert_eq!(req["wants_reply"], true);
+    assert_eq!(req["payload"]["tool_input"]["command"], "echo secret-payload Привет");
+    let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["hookSpecificOutput"]["decision"]["behavior"], "allow");
+}
+
+#[test]
+fn without_utter_it_is_silent_and_logs_why() {
+    let (path, local) = (pipe("nobody"), tempfile::tempdir().unwrap());
+    let (out, took) = run(&path, local.path(), &["claude", "PermissionRequest"], PERMISSION);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    let log = std::fs::read_to_string(local.path().join(r"app.utter.desktop\logs\utter-agent.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.ends_with(" claude PermissionRequest connect 2\n"), "{log}");
+    assert!(!log.contains("secret-payload"));
+}

@@ -56,3 +56,38 @@ fn wait_reply(stream: std::os::unix::net::UnixStream) -> Reply {
 pub fn exchange(_endpoint: &Path, _line: &str, _wants_reply: bool) -> Result<Option<Reply>, SendError> {
     Err(SendError::new("connect", &std::io::ErrorKind::Unsupported.into()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_user_is_trusted() {
+        assert!(server_trusted(Ok("S-1-5-21-1".into()), "S-1-5-21-1"));
+        assert!(!server_trusted(Ok("S-1-5-21-2".into()), "S-1-5-21-1"));
+        assert!(!server_trusted(Ok(String::new()), ""), "nobody is not somebody");
+        // Cannot tell who is there: nothing is sent.
+        assert!(!server_trusted(Err(std::io::ErrorKind::PermissionDenied.into()), "S-1-5-21-1"));
+    }
+
+    #[test]
+    fn failure_log_grows_and_starts_again_when_big() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs/utter-agent.log");
+        log_failure(&path, "one\n");
+        log_failure(&path, "two\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        std::fs::write(&path, vec![b'x'; 64 * 1024 + 1]).unwrap();
+        log_failure(&path, "three\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
+    }
+
+    #[test]
+    fn failure_log_that_cannot_be_written_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        log_failure(&file.join("utter-agent.log"), "one\n"); // its folder is a file
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+    }
+}

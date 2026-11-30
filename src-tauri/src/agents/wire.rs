@@ -212,6 +212,30 @@ mod tests {
         assert_eq!(serde_json::from_str::<Reply>(&reply).unwrap(), Reply::Allow { always: true });
     }
 
+    #[test]
+    fn log_line_says_only_what_failed() {
+        assert_eq!(log_line("1796074911", Source::Claude, "Stop", ("connect", 2)), "1796074911 claude Stop connect 2\n");
+        assert_eq!(log_line("5", Source::Codex, "PermissionRequest", ("server", 5)), "5 codex PermissionRequest server 5\n");
+        // The event's name comes from a command line: never more than a name.
+        assert_eq!(log_line("5", Source::Codex, "a b\nrm -rf /", ("send", 0)), "5 codex abrmrf send 0\n");
+        assert_eq!(event_name(&"x".repeat(100)).len(), 40);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_windows_keeps_a_helper_log() {
+        assert_eq!(helper_log_path(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_carries_the_users_sid() {
+        let sid = super::super::win_user::current_sid().unwrap();
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert_eq!(default_endpoint().unwrap(), PathBuf::from(format!(r"\\.\pipe\app.utter.desktop.agents.{sid}")));
+        assert!(helper_log_path().unwrap().ends_with(r"app.utter.desktop\logs\utter-agent.log"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn endpoint_follows_env() {
