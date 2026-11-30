@@ -211,23 +211,24 @@ assert_eq!(claude_install(Some(&out), h, HookStyle::Exec).unwrap(), out); // н�
 
 **Interfaces:**
 - Consumes: `CODEX_FORMS` (Задача 1), `helper_copy::path`, `HookStyle`.
-- Produces: `install::codex_base(path: &str, short: Option<&str>, style: HookStyle) -> Option<String>` — часть команды до ` codex-hook <Event>`. `codex_hooks_install` и `codex_hooks_installed` принимают эту часть (`base: &str`) вместо `link`. `service::short_path(&Path) -> Option<String>` (`GetShortPathNameW`). `Link::UnsupportedPath` → TS `{ kind: "unsupported_path" }`.
+- Produces: часть команды до ` codex-hook <Event>` — `install::codex_shell_base(link: &str) -> String` (Mac, прежний текст) и `install::codex_exec_base(home: &str, short_home: Option<&str>) -> Option<String>` (Windows; сокращается **только папка пользователя**, см. спецификацию §9). `codex_hooks_install` и `codex_hooks_installed` принимают эту часть (`base: &str`) вместо `link`. `service::short_path(&Path) -> Option<String>` (`GetShortPathNameW`) вызывается для папки пользователя. `Link::UnsupportedPath` → TS `{ kind: "unsupported_path" }`.
 
-- [ ] **Step 1: Write the failing tests.** Mac (`Shell`): значения прежние — путь без пробела без кавычек, с пробелом в кавычках. `Exec`:
+- [ ] **Step 1: Write the failing tests.** Mac (`codex_shell_base`): значения прежние — путь без пробела без кавычек, с пробелом в кавычках. `codex_exec_base`:
 
-| Путь | Короткий путь | Ожидание |
+| Папка пользователя | Короткая папка | Ожидание |
 |---|---|---|
-| `C:\Users\me\.utter\bin\utter-agent.exe` | нет | `Some("C:/Users/me/.utter/bin/utter-agent.exe")` |
-| `C:\Users\Ivan Petrov\…` | `C:\Users\IVANPE~1\…` | форма из `CODEX_FORMS` с `/`, иначе `None` |
-| `C:\Users\Ivan Petrov\…` | нет | `None` |
-| `C:\Users\Иван\…` | нет | форма из `CODEX_FORMS`, иначе `None` |
-| с `&`, `'`, `(`, `%`, `!`, `;`, `$` или `` ` `` (отдельный случай на каждый) | любой короткий путь, если в исходном есть такой символ | `None` |
+| `C:\Users\me` | нет | `Some("C:/Users/me/.utter/bin/utter-agent.exe")` |
+| `C:\Users\Ivan Petrov` | `C:\Users\IVANPE~1` | `Some("C:/Users/IVANPE~1/.utter/bin/utter-agent.exe")` — в тексте есть `utter-agent` |
+| `C:\Users\Ivan Petrov` | `C:\Users\Ivan Petrov` (коротких имён нет) | `None` |
+| `C:\Users\Ivan Petrov` | нет | `None` |
+| `C:\Users\Иван` | нет | `Some("C:/Users/Иван/.utter/bin/utter-agent.exe")` |
+| с `&`, `'`, `(`, `%`, `!`, `;`, `$` или `` ` `` (отдельный случай на каждый) | любая, если в исходной есть такой символ | `None` |
 
   - `service.rs`: `unsupported_path_writes_nothing` — `hooks.json` не создан или не изменён, статус `UnsupportedPath`; `same_command_after_update` — после обновления копии текст `hooks.json` тот же; выключение убирает только наши хуки.
   - Vitest: для `unsupported_path` — красная строка `agents.codex_unsupported_path`, подсказки о доверии нет. RU «Не смог подключить Codex: путь к папке пользователя не поддерживается», EN «Couldn't connect Codex: the path to your user folder isn't supported».
   - Windows, `tests/utter_agent.rs`: `codex_command_in_every_shell` — настоящий помощник, сервер канала с ответом через 500 мс, `PermissionRequest` с кириллицей, все оболочки из Задачи 1 и поддержанные виды путей. Событие приходит целиком, stdout — только JSON `allow`, код 0. Нет ожидаемой оболочки → тест падает, а не пропускается.
-- [ ] **Step 2: Run** целевые тесты локально, push + WIN — Expected: FAIL (нет `codex_base` и `UnsupportedPath`).
-- [ ] **Step 3: Implement** `codex_base` по первым проверенным формам `CODEX_FORMS`. Разрешённые символы — буквы Unicode, цифры и `:/._-~`; пробел допустим только в исходном пути, когда берётся короткий. Доверие хукам и пометка `heard` — как сейчас.
+- [ ] **Step 2: Run** целевые тесты локально, push + WIN — Expected: FAIL (нет `codex_exec_base` и `UnsupportedPath`).
+- [ ] **Step 3: Implement** `codex_exec_base` по проверенным формам `CODEX_FORMS`. Разрешённые символы — буквы Unicode, цифры и `:/._-~`; пробел допустим только в исходном пути, когда берётся короткий. Доверие хукам и пометка `heard` — как сейчас.
 - [ ] **Step 4: Run** MAC и WIN — Expected: PASS. Если настоящий помощник не проходит для **обычного** пути, остановиться, как в Задаче 1. Другой вид пути — заменить на «нет» в разделе 9 и в тестах.
 - [ ] **Step 5: Commit** `feat(windows): connect Codex with a command every shell understands` + push.
 
