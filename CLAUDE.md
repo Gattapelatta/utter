@@ -12,7 +12,7 @@ Free, open-source voice-to-text for macOS (Windows later): hold a hotkey, speak,
 4. **Claude Code steps live in the island — merged to `main`, unreleased** (2026-11-13; spec `2026-11-13-agent-steps-live-design.md` §8): Utter keeps the plan itself (`agents/plan.rs`), the island shows the ladder. Deferred minors in the spec §8.
 5. **Agents' new look + Codex hooks — merged to `main`, unreleased** (2026-11-14; spec `2026-11-13-agents-look-and-codex-hooks-design.md` §7, deferred minors there). Next: ask the user (a release needs their yes).
 6. Dictation on the user's Mac fails since 2026-11-13 with Google's «User location is not supported» — the VPN (incy) path, not Utter (`gemini_location_probe` from the terminal shows it); the user postponed it.
-7. **Windows 10/11, agents only (no dictation)** on `feat/windows-agents`: spec `2026-12-01-windows-agents-design.md` approved by the user; plan `plans/2026-12-01-windows-agents.md` (13 tasks, Native) waits for the user's review (2026-12-01); no code yet. The user can test only finished builds. Next after their yes: `executing-plans`, starting with Task 1's probes.
+7. **Windows 10/11, agents only (no dictation)** on `feat/windows-agents` (Native): spec `2026-12-01-windows-agents-design.md` and plan `plans/2026-12-01-windows-agents.md` approved. Tasks 1–3 done; Task 4's code is written, not closed; Task 5 (Codex) not started. Read the ledger `.superpowers/sdd/2026-12-01-windows-agents/progress.md` and HANDOFF first. The user can test only finished builds; merge and release only with their yes.
 
 ## Working with the user
 
