@@ -94,7 +94,9 @@ describe("Island", () => {
     const loud = () => 1;
     const rings = async (level: number | (() => number)) => {
       const { container, unmount } = render(<Island state={rec()} level={level} now={0} />);
-      await act(() => new Promise((r) => setTimeout(r, 700)));
+      // A second, not 0.7 s: there the difference is 0.208 at 60 fps but 0.199 at 30 (GitHub's Windows,
+      // 2026-12-01); by 1 s it is 0.5, and still 0.25 at 10 fps.
+      await act(() => new Promise((r) => setTimeout(r, 1000)));
       // How strongly the rings show: they swell with the voice.
       const r = [...container.querySelectorAll("[data-ring]")].reduce((sum, e) => sum + Number(e.getAttribute("opacity")), 0);
       unmount();

@@ -1,0 +1,2 @@
+# The same bytes on every system: a Windows checkout turned LF into CRLF and broke a signed fixture.
+* text=auto eol=lf
