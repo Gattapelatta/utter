@@ -82,7 +82,7 @@ pub fn start(
     macos::spawn_tap(router.clone(), tx, run_loop.clone())?;
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = tx;
+        let _ = (tx, &router, &run_loop);
         return Err(HotkeyError::Tap("not implemented on this platform yet".into()));
     }
     #[allow(unreachable_code)]

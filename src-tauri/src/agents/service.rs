@@ -925,6 +925,7 @@ mod tests {
     use serde_json::json;
 
     const HELPER: &str = "/Applications/Utter.app/Contents/MacOS/utter-agent";
+    #[cfg(unix)]
     const SKY: &str = "/Applications/OpenAI.app/Contents/Helpers/SkyComputerUseClient";
     const BOTH: Detected = Detected { claude_code: true, codex: true };
 

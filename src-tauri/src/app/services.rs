@@ -108,6 +108,7 @@ impl ProviderFactory for HttpProviders {
 /// Delivers text and remembers the last insertion for smart spacing.
 #[derive(Default)]
 pub struct SystemOutput {
+    #[cfg(target_os = "macos")]
     recent: Mutex<Option<output::spacing::RecentInsert>>,
 }
 
