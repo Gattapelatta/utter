@@ -63,6 +63,13 @@ fn main() {
             forms.push(("2 short /", s.replace('\\', "/")));
             forms.push(("info short \\", s.clone()));
         }
+        // Only the user's folder is shortened: the helper's own name stays in the text (Utter finds its
+        // hooks by it) and cannot become ~2 when the file is replaced.
+        if let Some(home) = short(Path::new(root)) {
+            forms.push(("3 short home /", format!("{}/.utter/bin/utter-agent.exe", home.replace('\\', "/"))));
+        }
+        {
+        }
         forms.push(("info full \\", long.clone()));
         forms.push(("info quoted \\ (control)", format!("\"{long}\"")));
         forms.push(("info quoted /", format!("\"{}\"", long.replace('\\', "/"))));
