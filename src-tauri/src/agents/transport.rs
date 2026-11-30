@@ -100,7 +100,6 @@ mod tests {
     use crate::agents::wire::Reply;
     use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader as StdReader, Write};
-    use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
     use std::time::Instant;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -318,9 +317,9 @@ mod tests {
         let _client = raw_client(&path);
         // The first instance, and the one made when it was taken.
         let first = listener.accept().await.unwrap();
-        assert_eq!(win_user::dacl_of(first.as_raw_handle()).unwrap(), only_me);
+        assert_eq!(win_user::dacl_of(&first).unwrap(), only_me);
         let _client2 = raw_client(&path);
         let second = listener.accept().await.unwrap();
-        assert_eq!(win_user::dacl_of(second.as_raw_handle()).unwrap(), only_me);
+        assert_eq!(win_user::dacl_of(&second).unwrap(), only_me);
     }
 }

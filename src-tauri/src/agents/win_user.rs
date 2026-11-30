@@ -131,14 +131,15 @@ pub fn with_only<T>(sid: &str, make: impl FnOnce(*mut c_void) -> io::Result<T>) 
 
 /// The access list of an open object, as text.
 #[cfg(test)]
-pub fn dacl_of(handle: std::os::windows::io::RawHandle) -> io::Result<String> {
+pub fn dacl_of(object: &impl std::os::windows::io::AsHandle) -> io::Result<String> {
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
     let mut sd: *mut c_void = std::ptr::null_mut();
     let null = std::ptr::null_mut;
-    // SAFETY: a live handle; only the descriptor is asked for, and it can be written.
+    let handle = object.as_handle();
+    // SAFETY: a borrowed, so open, handle; only the descriptor is asked for, and it can be written.
     let error = unsafe {
-        GetSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, null(), null(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd)
+        GetSecurityInfo(handle.as_raw_handle(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, null(), null(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd)
     };
     if error != 0 {
         return Err(io::Error::from_raw_os_error(error as i32));
