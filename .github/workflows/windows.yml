@@ -29,7 +29,9 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      # Only the limit differs from `pnpm test`: on this busy machine a file's first render took 1.5 s
+      # in one run and 6 s in the next (43 ms on the Mac); Vitest's 5 s limit failed it.
+      - run: pnpm exec vitest run --testTimeout=20000
       - run: pnpm build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --test utter_agent
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
