@@ -9,6 +9,11 @@ interface AppStore {
   lang: Lang;
   theme: Resolved;
   systemDark: boolean;
+  /**
+   * Whether this Utter has dictation (Windows: not yet). Known before `settings`, so no page
+   * shows it even for a moment. The pages ask only this, never which system it is.
+   */
+  dictation: boolean;
   /** Loads settings and subscribes to core broadcasts. Returns an unsubscribe. */
   init(): Promise<() => void>;
   /** Saves `patch` applied on top of the latest settings (including ones changed elsewhere). */
@@ -29,6 +34,7 @@ export const useApp = create<AppStore>()((set, get) => {
     lang: resolveLang("Auto", systemLanguage()),
     theme: "dark",
     systemDark: systemIsDark(),
+    dictation: true,
 
     async init() {
       const unlisten = events.settings((s) => get().applyRemote(s));
@@ -37,7 +43,9 @@ export const useApp = create<AppStore>()((set, get) => {
         if (s) derive(s, dark, true);
         else set({ systemDark: dark });
       });
-      derive(await ipc.getSettings(), get().systemDark, false);
+      const [info, settings] = await Promise.all([ipc.appInfo().catch(() => null), ipc.getSettings()]);
+      set({ dictation: info?.dictation ?? true });
+      derive(settings, get().systemDark, false);
       return () => {
         stopWatch();
         unlisten.then((f) => f());

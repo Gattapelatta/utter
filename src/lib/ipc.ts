@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AgentsStatus, AgentView, DraftParts, SessionKey, FreeLimits, HistoryEntry, KeyId, Mode, OverlayState, PermissionsStatus, ProviderKind, Settings, TrialOutcome, UpdateState, UsageDay } from "./types";
 
+/** `dictation`: whether this Utter has it (the Mac's does, the Windows one not yet). */
+export type AppInfo = { version: string; os: string; dictation?: boolean };
+
 /** A rectangle in the overlay window's points. */
 export type Zone = { x: number; y: number; w: number; h: number };
 
@@ -22,7 +25,7 @@ export const ipc = {
   historyList: () => invoke<HistoryEntry[]>("history_list"),
   historyRetry: (id: number) => invoke<void>("history_retry", { id }),
   usageToday: () => invoke<UsageDay | null>("usage_today"),
-  appInfo: () => invoke<{ version: string; os: string }>("app_info"),
+  appInfo: () => invoke<AppInfo>("app_info"),
   copyDiagnostics: () => invoke<string>("copy_diagnostics"),
   overlayAction: (action: string) => invoke<void>("overlay_action", { action }),
   uiLog: (level: "info" | "error", message: string) => invoke<void>("ui_log", { level, message }),

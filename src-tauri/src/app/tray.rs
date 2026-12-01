@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager, Wry};
 use super::commands::{update_settings, AppState};
 use super::orchestrator::AppStatus;
 use super::settings_window;
+use crate::platform::DICTATION;
 use crate::settings::{RecordMode, Settings, TranslateStyle, UiLanguage};
 
 pub const SIZE: usize = 36;
@@ -156,8 +157,44 @@ pub fn pause_shown(s: &Settings) -> bool {
     s.agents.claude_code || s.agents.codex
 }
 
-/// Where «Пауза агентов» goes in the menu: after «Проверить обновления».
-const PAUSE_AT: usize = 8;
+/// The menu, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPart {
+    Status,
+    Separator,
+    Mode,
+    Style,
+    Pause,
+    History,
+    Settings,
+    Updates,
+    Quit,
+}
+
+/// Without dictation (Windows): only the agents' pause, the settings and the way out.
+pub fn menu_parts(dictation: bool, pause: bool) -> Vec<MenuPart> {
+    use MenuPart::*;
+    let mut parts = if dictation {
+        vec![Status, Separator, Mode, Style, Separator, History, Settings, Updates, Separator, Quit]
+    } else {
+        vec![Settings, Separator, Quit]
+    };
+    if pause {
+        let (at, block) = pause_block(dictation);
+        parts.splice(at..at, block);
+    }
+    parts
+}
+
+/// Where «Пауза агентов» goes, and what comes and goes with it: after «Проверить обновления», or
+/// (without dictation) at the top, with a separator of its own.
+fn pause_block(dictation: bool) -> (usize, Vec<MenuPart>) {
+    if dictation {
+        (8, vec![MenuPart::Pause])
+    } else {
+        (0, vec![MenuPart::Pause, MenuPart::Separator])
+    }
+}
 
 fn lang_of(s: &Settings) -> Lang {
     resolve_lang(s.ui_language, sys_locale::get_locale().as_deref())
@@ -177,6 +214,8 @@ pub struct TrayHandles {
     updates: MenuItem<Wry>,
     menu: Menu<Wry>,
     pause: CheckMenuItem<Wry>,
+    /// Under the pause where it has a separator of its own (see `pause_block`).
+    pause_separator: PredefinedMenuItem<Wry>,
     /// The version a found update offers (the item then reads "Update to …").
     offer: Mutex<Option<String>>,
     quit: MenuItem<Wry>,
@@ -200,29 +239,38 @@ pub fn build(app: &AppHandle, s: &Settings) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
     // Pause does not survive a restart (spec §3.5): it always starts unchecked.
     let pause = CheckMenuItem::with_id(app, "agents_pause", l.agents_pause, true, false, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &status,
-            &PredefinedMenuItem::separator(app)?,
-            &mode,
-            &style,
-            &PredefinedMenuItem::separator(app)?,
-            &history,
-            &settings,
-            &updates,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
-    if pause_shown(s) {
-        menu.insert(&pause, PAUSE_AT)?;
+    let pause_separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::new(app)?;
+    for part in menu_parts(DICTATION, false) {
+        match part {
+            MenuPart::Status => menu.append(&status)?,
+            MenuPart::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
+            MenuPart::Mode => menu.append(&mode)?,
+            MenuPart::Style => menu.append(&style)?,
+            MenuPart::Pause => menu.append(&pause)?,
+            MenuPart::History => menu.append(&history)?,
+            MenuPart::Settings => menu.append(&settings)?,
+            MenuPart::Updates => menu.append(&updates)?,
+            MenuPart::Quit => menu.append(&quit)?,
+        }
     }
-    TrayIconBuilder::with_id(TRAY_ID)
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .icon(Image::new_owned(render_icon(TrayVisual::Idle, false), SIZE as u32, SIZE as u32))
-        .icon_as_template(true)
+    if pause_shown(s) {
+        insert_pause(&menu, &pause, &pause_separator)?;
+    }
+    let builder = TrayIconBuilder::with_id(TRAY_ID).menu(&menu).show_menu_on_left_click(true);
+    let builder = if DICTATION {
+        builder
+            .icon(Image::new_owned(render_icon(TrayVisual::Idle, false), SIZE as u32, SIZE as u32))
+            .icon_as_template(true)
+    } else {
+        // Windows colours nothing itself: a black mark would vanish on a dark taskbar.
+        let builder = builder.tooltip("Utter");
+        match app.default_window_icon() {
+            Some(icon) => builder.icon(icon.clone()),
+            None => builder,
+        }
+    };
+    builder
         .on_menu_event(|app, event| on_menu(app, event.id.as_ref()))
         .build(app)?;
     app.manage(TrayHandles {
@@ -238,10 +286,23 @@ pub fn build(app: &AppHandle, s: &Settings) -> tauri::Result<()> {
         updates,
         menu,
         pause,
+        pause_separator,
         offer: Mutex::new(None),
         quit,
         gen: Mutex::new((0, AppStatus::Idle)),
     });
+    Ok(())
+}
+
+/// Adds what `pause_block` says.
+fn insert_pause(menu: &Menu<Wry>, pause: &CheckMenuItem<Wry>, separator: &PredefinedMenuItem<Wry>) -> tauri::Result<()> {
+    let (at, block) = pause_block(DICTATION);
+    for (i, part) in block.into_iter().enumerate() {
+        match part {
+            MenuPart::Separator => menu.insert(separator, at + i)?,
+            _ => menu.insert(pause, at + i)?,
+        }
+    }
     Ok(())
 }
 
@@ -297,9 +358,12 @@ pub fn refresh(app: &AppHandle, s: &Settings) {
     // In the menu exactly while an agent is connected; leaving it switches the pause off.
     let present = h.menu.items().map(|items| items.iter().any(|i| i.id() == h.pause.id())).unwrap_or(false);
     if pause_shown(s) && !present {
-        let _ = h.menu.insert(&h.pause, PAUSE_AT);
+        let _ = insert_pause(&h.menu, &h.pause, &h.pause_separator);
     } else if !pause_shown(s) && present {
         let _ = h.menu.remove(&h.pause);
+        if pause_block(DICTATION).1.contains(&MenuPart::Separator) {
+            let _ = h.menu.remove(&h.pause_separator);
+        }
         if h.pause.is_checked().unwrap_or(false) {
             let _ = h.pause.set_checked(false);
             crate::agents::service::set_paused(app, false);
@@ -346,6 +410,10 @@ fn dark_menu_bar(app: &AppHandle) -> bool {
 }
 
 fn draw(app: &AppHandle, v: TrayVisual) {
+    // Without dictation there is nothing to show by the icon: it stays Utter's own.
+    if !DICTATION {
+        return;
+    }
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     let img = Image::new_owned(render_icon(v, dark_menu_bar(app)), SIZE as u32, SIZE as u32);
     let _ = tray.set_icon(Some(img));

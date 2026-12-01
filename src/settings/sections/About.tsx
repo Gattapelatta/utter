@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check } from "@phosphor-icons/react";
 import { useT } from "../../i18n";
 import { events, ipc } from "../../lib/ipc";
+import { useApp } from "../../lib/store";
 import type { UpdateState } from "../../lib/types";
 import { useDropStage } from "../drop/dropStage";
 import { Button } from "../ui/Button";
@@ -13,6 +14,8 @@ const DROP = 140;
 /** §4.3 item 6: the Drop flies here from the logo, big; who it is; then version, system, links. */
 export function About() {
   const t = useT();
+  // Without dictation (Windows) there are no updates yet either, and nothing to say about the voice.
+  const dictation = useApp((a) => a.dictation);
   const [info, setInfo] = useState<{ version: string; os: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [update, setUpdate] = useState<UpdateState>({ kind: "idle" });
@@ -20,13 +23,17 @@ export function About() {
 
   useEffect(() => {
     ipc.appInfo().then(setInfo).catch(() => {});
+    return () => clearTimeout(timer.current);
+  }, []);
+
+  useEffect(() => {
+    if (!dictation) return;
     ipc.updateState().then(setUpdate).catch(() => {});
     const un = events.update(setUpdate);
     return () => {
-      clearTimeout(timer.current);
       un.then((f) => f());
     };
-  }, []);
+  }, [dictation]);
 
   const copyDiagnostics = async () => {
     const report = await ipc.copyDiagnostics();
@@ -50,7 +57,7 @@ export function About() {
         <div data-title className="mt-5 overflow-hidden pb-1">
           <h1 className="m-0 text-[28px] leading-[1.1] font-[450] tracking-[-0.02em]">{t("about.drop_title")}</h1>
         </div>
-        <p className="mt-2 mb-0 max-w-[440px] leading-relaxed text-pretty text-text-secondary">{t("about.drop_body")}</p>
+        <p className="mt-2 mb-0 max-w-[440px] leading-relaxed text-pretty text-text-secondary">{t(dictation ? "about.drop_body" : "onboarding.agents_welcome_body")}</p>
       </div>
       <div className="mt-10">
         <Row label={t("about.version")}>
@@ -59,13 +66,15 @@ export function About() {
         <Row label={t("about.os")}>
           <span className="font-mono text-[13px] text-text-secondary">{info?.os ?? "—"}</span>
         </Row>
-        <Row label={t("about.updates")} description={updateText(update, t)}>
-          {update.kind === "available" ? (
-            <Button onClick={() => ipc.installUpdate().catch(() => {})}>{t("about.install")}</Button>
-          ) : update.kind === "idle" || update.kind === "up_to_date" || update.kind === "failed" ? (
-            <Button onClick={() => ipc.checkUpdates().catch(() => {})}>{t("about.check")}</Button>
-          ) : null}
-        </Row>
+        {dictation && (
+          <Row label={t("about.updates")} description={updateText(update, t)}>
+            {update.kind === "available" ? (
+              <Button onClick={() => ipc.installUpdate().catch(() => {})}>{t("about.install")}</Button>
+            ) : update.kind === "idle" || update.kind === "up_to_date" || update.kind === "failed" ? (
+              <Button onClick={() => ipc.checkUpdates().catch(() => {})}>{t("about.check")}</Button>
+            ) : null}
+          </Row>
+        )}
         <Row label={t("about.diagnostics")} description={t("about.diagnostics_hint")}>
           <Button onClick={copyDiagnostics}>
             {copied ? <Check data-accent size={14} className="text-success" aria-hidden /> : null}

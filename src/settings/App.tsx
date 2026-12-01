@@ -6,7 +6,7 @@ import { FloatingDrop } from "./drop/FloatingDrop";
 import { useDropStage } from "./drop/dropStage";
 import { Onboarding } from "./onboarding/Onboarding";
 import { revealPage } from "./reveal";
-import { parseRoute, type Route } from "./routes";
+import { allowedRoute, parseRoute, type Route } from "./routes";
 import { About } from "./sections/About";
 import { Agents } from "./sections/Agents";
 import { General } from "./sections/General";
@@ -81,14 +81,17 @@ function Page({ route, go, finishOnboarding }: { route: Route; go: (r: Route) =>
 }
 
 export function App() {
-  const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  const [asked, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  const dictation = useApp((s) => s.dictation);
+  const route = allowedRoute(asked, dictation);
   const loaded = useApp((s) => s.settings !== null);
   // Coming from onboarding: the menu and page stay hidden until the Drop lands on the logo.
   const [intro, setIntro] = useState(false);
 
   const go = useCallback((r: Route) => {
-    setRoute(r);
-    history.replaceState(null, "", `#/${r}`);
+    const to = allowedRoute(r, useApp.getState().dictation);
+    setRoute(to);
+    history.replaceState(null, "", `#/${to}`);
   }, []);
 
   useEffect(() => {
@@ -136,6 +139,9 @@ export function App() {
 
   if (!loaded) return null;
 
+  // The Mac's window has no title bar: this strip drags it. Windows has its own (and no dictation).
+  const strip = dictation && <div data-tauri-drag-region className="absolute inset-x-0 top-0 z-10 h-[52px]" />;
+
   const page = (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
@@ -157,7 +163,7 @@ export function App() {
       <FloatingDrop />
       {route === "onboarding" ? (
         <div className="relative h-full">
-          <div data-tauri-drag-region className="absolute inset-x-0 top-0 z-10 h-[52px]" />
+          {strip}
           <main className="h-full overflow-y-auto">{page}</main>
         </div>
       ) : (
@@ -165,7 +171,7 @@ export function App() {
           <Sidebar route={route} onGo={go} />
           <div className="relative h-full min-w-0 flex-1">
             {/* Outside the scrolling area, so the window can be dragged by its top edge at any scroll position. */}
-            <div data-tauri-drag-region className="absolute inset-x-0 top-0 z-10 h-[52px]" />
+            {strip}
             <main className="h-full overflow-y-auto">{page}</main>
           </div>
         </div>

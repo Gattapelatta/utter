@@ -1,7 +1,8 @@
 import { ClockCounterClockwise, Info, Key, Keyboard, Robot, SlidersHorizontal, Translate, type Icon } from "@phosphor-icons/react";
 import { useT } from "../i18n";
 import { Logo } from "./Logo";
-import { NAV_ROUTES, type Route } from "./routes";
+import { useApp } from "../lib/store";
+import { navRoutes, type Route } from "./routes";
 
 const ICONS: Partial<Record<Route, Icon>> = {
   general: SlidersHorizontal,
@@ -14,17 +15,18 @@ const ICONS: Partial<Record<Route, Icon>> = {
 };
 
 /**
- * The logo sits under the traffic lights; the section list is centred on the window's
+ * The logo sits under the traffic lights (on Windows, with its own title bar, at the top); the section list is centred on the window's
  * height (equal space above and below it, §4.3), whatever the window size.
  */
 export function Sidebar({ route, onGo }: { route: Route; onGo: (r: Route) => void }) {
   const t = useT();
+  const dictation = useApp((s) => s.dictation);
   return (
     <nav className="relative h-full w-[232px] shrink-0">
-      <div data-tauri-drag-region className="h-[52px]" />
+      {dictation ? <div data-tauri-drag-region className="h-[52px]" /> : <div className="h-5" />}
       <Logo />
       <ul data-nav className="absolute inset-x-0 top-1/2 m-0 -translate-y-1/2 list-none px-4 py-0">
-        {NAV_ROUTES.map((r) => {
+        {navRoutes(dictation).map((r) => {
           const Icon = ICONS[r]!;
           const on = r === route;
           return (

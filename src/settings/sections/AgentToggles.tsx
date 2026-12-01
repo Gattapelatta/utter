@@ -54,6 +54,7 @@ export function AgentToggles({ onboarding = false }: { onboarding?: boolean }) {
   const t = useT();
   const s = useApp((a) => a.settings);
   const update = useApp((a) => a.update);
+  const dictation = useApp((a) => a.dictation);
   const [status, reread] = useAgentsStatus();
   // Onboarding shows only the agents found: wait for the answer, or a missing one would flash.
   if (!s || (onboarding && !status)) return null;
@@ -62,7 +63,7 @@ export function AgentToggles({ onboarding = false }: { onboarding?: boolean }) {
 
   const note = (agent: keyof typeof AGENT_NAME, link: AgentLink | undefined, found: boolean) => {
     const text = !found
-      ? t("agents.missing", { agent: AGENT_NAME[agent] })
+      ? t(dictation ? "agents.missing" : "agents.missing_pc", { agent: AGENT_NAME[agent] })
       : link?.kind === "broken"
         ? t("agents.broken", { agent: AGENT_NAME[agent] })
         : link?.kind === "unsupported_path"
@@ -125,6 +126,10 @@ export function AgentToggles({ onboarding = false }: { onboarding?: boolean }) {
         {row("codex")}
       </>
     );
+  }
+  // Only without dictation (Windows): on the Mac the step is left out then.
+  if (status && !status.detected.claude_code && !status.detected.codex) {
+    return <p className="mx-auto my-4 max-w-[420px] text-center leading-relaxed text-balance text-text-secondary">{t("agents.none_found")}</p>;
   }
   return (
     <div className="flex items-start justify-center gap-[72px] py-4">

@@ -34,6 +34,9 @@ const TITLES: Record<StepId, [string, string]> = {
   trial: ["onboarding.trial_title", "onboarding.trial_body"],
 };
 
+/** Without dictation Utter is about the agents. */
+const AGENTS_WELCOME: [string, string] = ["onboarding.agents_welcome_title", "onboarding.agents_welcome_body"];
+
 // One transform template per element (Motion cannot interpolate between different function lists).
 const container: Variants = {
   hidden: {},
@@ -60,7 +63,7 @@ function prefersReducedMotion(): boolean {
 
 type Phase = "in" | "out" | "wait";
 
-/** First run (§4.4): six steps with the living Drop, which moves between the centre and the top. */
+/** First run (§4.4): the steps of `stepsFor` with the living Drop, which moves between the centre and the top. */
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const t = useT();
   const settings = useApp((a) => a.settings);
@@ -72,7 +75,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<Phase>("in");
   const [keyOk, setKeyOk] = useState(false);
   const [finishing, setFinishing] = useState(false);
-  const steps = stepsFor(useAgentsDetected() === true);
+  const dictation = useApp((a) => a.dictation);
+  const steps = stepsFor(useAgentsDetected() === true, dictation);
 
   const stepRef = useRef(step);
   const phaseRef = useRef(phase);
@@ -102,8 +106,19 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       .catch(() => {});
   }, [celebrate]);
 
-  // Resume where the user left off; then poll permissions once a second.
   useEffect(() => {
+    const resize = () => setHeight(window.innerHeight);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+
+  // Resume where the user left off; then poll permissions once a second. Without dictation there
+  // is no permission, key or microphone to ask about.
+  useEffect(() => {
+    if (!dictation) {
+      setStep((s) => s ?? "welcome");
+      return;
+    }
     const provider = useApp.getState().settings?.provider ?? "Gemini";
     Promise.all([ipc.permissionsStatus().catch(() => null), ipc.apiKeyMask(provider).catch(() => null)]).then(([status, mask]) => {
       // Unknown status: start from the beginning rather than show nothing.
@@ -116,13 +131,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       setStep((s) => s ?? first);
     });
     const id = setInterval(refresh, POLL_MS);
-    const resize = () => setHeight(window.innerHeight);
-    window.addEventListener("resize", resize);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("resize", resize);
-    };
-  }, [refresh]);
+    return () => clearInterval(id);
+  }, [refresh, dictation]);
 
   // Text waits while the Drop flies to its new place, and appears once it has landed.
   useEffect(() => {
@@ -191,14 +201,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
 
   if (!step || !settings) return null;
   const index = steps.indexOf(step);
-  const [titleKey, bodyKey] = TITLES[step];
+  const [titleKey, bodyKey] = step === "welcome" && !dictation ? AGENTS_WELCOME : TITLES[step];
 
   const content = (() => {
     switch (step) {
       case "welcome":
         return (
           <>
-            <DemoPhrase reduced={reduced} />
+            {dictation && <DemoPhrase reduced={reduced} />}
             <div className="mt-5 flex justify-center">
               <Segmented<Theme>
                 label={t("general.theme")}
@@ -231,7 +241,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     }
   })();
 
-  const last = step === "trial";
+  const last = index === steps.length - 1;
   const skippable = step === "key" || step === "trial";
   const nextLabel = step === "welcome" ? t("onboarding.start") : last ? t("onboarding.finish") : t("common.next");
 

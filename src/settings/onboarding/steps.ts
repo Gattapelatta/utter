@@ -3,8 +3,12 @@ import type { PermissionsStatus } from "../../lib/types";
 export type StepId = "welcome" | "microphone" | "accessibility" | "provider" | "key" | "agents" | "trial";
 export const STEPS: StepId[] = ["welcome", "microphone", "accessibility", "provider", "key", "agents", "trial"];
 
-/** «Подключи агентов» is offered only when Claude Code or Codex is on this Mac (spec 2026-11-09 §3.1). */
-export function stepsFor(agentsFound: boolean): StepId[] {
+/**
+ * «Подключи агентов» is offered only when Claude Code or Codex is on this Mac (spec 2026-11-09 §3.1).
+ * Without dictation (Windows) the agents are all there is: the step also says when none is found.
+ */
+export function stepsFor(agentsFound: boolean, dictation: boolean): StepId[] {
+  if (!dictation) return ["welcome", "agents"];
   return agentsFound ? STEPS : STEPS.filter((s) => s !== "agents");
 }
 

@@ -34,6 +34,13 @@ export function installDevMock() {
     transformCallback: () => ++id,
     invoke: async (cmd: string, args?: { settings?: unknown }) => {
       if (cmd === "get_settings") return settings;
+      // `?pages=agents`: the pages of an Utter without dictation (Windows).
+      if (cmd === "app_info") return { version: "0.3.0", os: "", dictation: new URLSearchParams(location.search).get("pages") !== "agents" };
+      // `?agents=none`: no agent on this computer.
+      if (cmd === "agents_status") {
+        const found = new URLSearchParams(location.search).get("agents") !== "none";
+        return { detected: { claude_code: found, codex: found }, claude_code: { kind: "off" }, codex: { kind: "off" }, codex_heard: false };
+      }
       if (cmd === "history_list") return history;
       if (cmd === "permissions_status") {
         const q = new URLSearchParams(location.search);
