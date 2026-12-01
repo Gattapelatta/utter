@@ -692,8 +692,46 @@ mod tests {
         let out = codex_hooks_install(None, LINK).unwrap();
         assert!(!out.contains("Utter.app"));
         assert!(!out.contains("[ -x"), "no shell syntax: how Codex runs the command is not documented");
-        let spaced = codex_hooks_install(None, "/Users/my name/.codex/utter/utter-agent").unwrap();
+        assert_eq!(codex_shell_base(LINK), LINK);
+        let spaced = codex_hooks_install(None, &codex_shell_base("/Users/my name/.codex/utter/utter-agent")).unwrap();
         assert!(spaced.contains(r#"\"/Users/my name/.codex/utter/utter-agent\" codex-hook Stop"#));
+    }
+
+    #[test]
+    fn codex_command_for_windows_homes() {
+        // Codex runs a hook in the session's own shell: cmd, either PowerShell or Git Bash. These
+        // forms were run in all of them on GitHub's Windows (spec 2026-12-01 §9).
+        let plain = codex_exec_base(r"C:\Users\me", None);
+        assert_eq!(plain.as_deref(), Some("C:/Users/me/.utter/bin/utter-agent.exe"));
+        // A short name is taken only when it is needed: the text stays the same without it.
+        assert_eq!(codex_exec_base(r"C:\Users\me", Some(r"C:\Users\ME~1")), plain);
+        assert_eq!(
+            codex_exec_base(r"C:\Users\Иван", None).as_deref(),
+            Some("C:/Users/Иван/.utter/bin/utter-agent.exe")
+        );
+        let spaced = codex_exec_base(r"C:\Users\Ivan Petrov", Some(r"C:\Users\IVANPE~1")).unwrap();
+        assert_eq!(spaced, "C:/Users/IVANPE~1/.utter/bin/utter-agent.exe");
+        // Utter finds its own hooks by this name.
+        let hooks = codex_hooks_install(None, &spaced).unwrap();
+        assert!(codex_hooks_installed(&hooks, &spaced));
+        assert_eq!(json_of(&codex_hooks_uninstall(&hooks).unwrap()), json!({}));
+    }
+
+    #[test]
+    fn codex_is_not_connected_by_an_untried_command() {
+        // No short names there, or Windows gives the same name back.
+        assert_eq!(codex_exec_base(r"C:\Users\Ivan Petrov", None), None);
+        assert_eq!(codex_exec_base(r"C:\Users\Ivan Petrov", Some(r"C:\Users\Ivan Petrov")), None);
+        // A sign some shell reads as its own, even if the short name would hide it.
+        for sign in ['&', '\'', '(', ')', '%', '!', ';', '$', '`', '"', '^', '#', '@', '=', ','] {
+            let home = format!(r"C:\Users\a{sign}b");
+            assert_eq!(codex_exec_base(&home, Some(r"C:\Users\AB~1")), None, "{sign}");
+            assert_eq!(codex_exec_base(&format!("{home} c"), Some(r"C:\Users\AB~1")), None, "{sign} and a space");
+        }
+        // Not a folder on a drive: never tried.
+        for home in ["", r"\\server\homes\me", r"Users\me", "C:", r"C:Users\me", "/Users/me"] {
+            assert_eq!(codex_exec_base(home, None), None, "{home}");
+        }
     }
 
     #[test]

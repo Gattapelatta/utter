@@ -132,6 +132,20 @@ describe("Agents section", () => {
     expect(bg("Claude Code")).toBe("");
   });
 
+  it("codex_unsupported_path_says_so_without_the_trust_hint", async () => {
+    // Windows: the path to the user's folder has no command that every shell understands.
+    useApp.setState({ settings: { ...base, agents: { claude_code: false, codex: true } } });
+    status = { ...status, codex: { kind: "unsupported_path" } };
+    await mount();
+    const text = screen.getByText("Не смог подключить Codex: путь к папке пользователя не поддерживается");
+    expect(text.className).toContain("text-danger");
+    expect(screen.queryByText("В Codex: Settings → Hooks → доверить Utter")).toBeNull();
+    cleanup();
+    useApp.setState({ lang: "en" });
+    await mount();
+    expect(screen.getByText("Couldn't connect Codex: the path to your user folder isn't supported")).toBeTruthy();
+  });
+
   it("codex_trust_hint_only_while_unheard", async () => {
     const hint = () => screen.queryByText("В Codex: Settings → Hooks → доверить Utter");
     useApp.setState({ settings: { ...base, agents: { claude_code: false, codex: true } } });

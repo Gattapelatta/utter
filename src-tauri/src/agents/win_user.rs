@@ -191,6 +191,17 @@ mod tests {
     }
 
     #[test]
+    fn short_path_has_no_spaces() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("Ivan Petrov");
+        std::fs::create_dir(&home).unwrap();
+        let short = short_path(&home).unwrap();
+        assert!(!short.contains(' '), "{short}");
+        assert_eq!(std::fs::canonicalize(&short).unwrap(), std::fs::canonicalize(&home).unwrap());
+        assert_eq!(short_path(&root.path().join("not there")), None);
+    }
+
+    #[test]
     fn the_pipe_lets_in_one_user() {
         assert_eq!(pipe_sddl("S-1-5-21-1"), "D:P(A;;GA;;;S-1-5-21-1)");
     }

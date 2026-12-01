@@ -1145,6 +1145,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unsupported_path_has_its_own_name_for_the_page() {
+        assert_eq!(serde_json::to_value(Link::UnsupportedPath).unwrap(), json!({"kind": "unsupported_path"}));
+    }
+
+    /// A user's folder with this name, with both agents in it.
+    #[cfg(windows)]
+    fn named_home(root: &Path, name: &str) -> PathBuf {
+        let home = root.join(name);
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        home
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_path_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let home = named_home(root.path(), "a&b");
+        let hooks = home.join(".codex/hooks.json");
+        let (status, _) = apply_in(&home, HELPER, &on(true, true), None, BOTH);
+        assert_eq!((&status.claude_code, &status.codex), (&Link::On, &Link::UnsupportedPath), "Claude Code needs no shell");
+        assert!(!hooks.exists());
+        std::fs::write(&hooks, "{\"description\": \"mine\"}").unwrap();
+        let (status, _) = apply_in(&home, HELPER, &on(false, true), None, BOTH);
+        assert_eq!(status.codex, Link::UnsupportedPath);
+        assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "{\"description\": \"mine\"}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn same_codex_command_after_an_update() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["me", "Иван Петров"] {
+            let home = named_home(root.path(), name);
+            let hooks = home.join(".codex/hooks.json");
+            let foreign = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}});
+            std::fs::write(&hooks, foreign.to_string()).unwrap();
+            let copy = helper_copy::path(&home);
+            let src = home.join("new.exe");
+            let mut texts = Vec::new();
+            for version in ["one", "two"] {
+                std::fs::write(&src, version).unwrap();
+                assert_eq!(helper_copy::refresh(&src, &copy), Ok(helper_copy::CopyOutcome::Updated));
+                let (status, _) = apply_in(&home, &copy.to_string_lossy(), &on(false, true), None, BOTH);
+                assert_eq!(status.codex, Link::On, "{name}");
+                texts.push(std::fs::read_to_string(&hooks).unwrap());
+            }
+            // Codex trusts a hook by its text.
+            assert_eq!(texts[0], texts[1], "{name}");
+            assert!(texts[0].contains("/.utter/bin/utter-agent.exe codex-hook Stop"), "{}", texts[0]);
+            let (status, _) = apply_in(&home, &copy.to_string_lossy(), &on(false, false), None, BOTH);
+            assert_eq!(status.codex, Link::Off);
+            let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+            assert_eq!(after, foreign);
+            assert!(copy.exists(), "the copy stays");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn codex_config_is_not_touched_on_windows() {

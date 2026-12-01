@@ -2,13 +2,15 @@
 #![cfg(windows)]
 
 use std::io::Write;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use utter_lib::agents::helper_copy::{self, CopyOutcome};
-use utter_lib::agents::install::{claude_install, HookStyle};
+use utter_lib::agents::install::{claude_install, codex_exec_base, codex_hooks_install, HookStyle};
 use utter_lib::agents::transport::{wait_closed, Listener};
+use utter_lib::agents::win_user;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_utter-agent");
 const PERMISSION: &str = r#"{"session_id":"abc","cwd":"C:\\p","tool_name":"Bash","tool_input":{"command":"echo secret-payload Привет"}}"#;
@@ -145,4 +147,76 @@ fn refresh_replaces_a_running_helper() {
     // The old file could not go while it ran; the next start takes it away.
     assert_eq!(helper_copy::refresh(&newer, &copy), Ok(CopyOutcome::Unchanged));
     assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn codex_stop_prints_json_without_utter() {
+    let local = tempfile::tempdir().unwrap();
+    let (out, _) = run(&pipe("codex-stop"), local.path(), &["codex-hook", "Stop"], r#"{"session_id":"a"}"#);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+}
+
+/// Codex's own way to run `line` in each shell it may use (openai/codex 8fe26467, command_runner.rs).
+fn shell(name: &str, line: &str) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = match name {
+        "cmd /C" | "cmd /c" => {
+            let mut c = Command::new("cmd.exe");
+            c.arg(&name[4..]).raw_arg(format!("\"{line}\""));
+            c
+        }
+        "git bash" => {
+            let mut c = Command::new(r"C:\Program Files\Git\bin\bash.exe");
+            c.args(["-c", line]);
+            c
+        }
+        powershell => {
+            let mut c = Command::new(powershell);
+            let tail = "\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1";
+            c.args(["-NoProfile", "-Command", &format!("{line}{tail}")]);
+            c
+        }
+    };
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_command_in_every_shell() {
+    let root = tempfile::tempdir().unwrap();
+    let answer = "{\"reply\":\"allow\",\"always\":true}\n";
+    for (h, name) in ["me", "Ivan Petrov", "Иван", "Иван Петров"].into_iter().enumerate() {
+        let home = root.path().join(name);
+        let copy = helper_copy::path(&home);
+        helper_copy::refresh(Path::new(HELPER), &copy).unwrap();
+        let base = codex_exec_base(&home.to_string_lossy(), win_user::short_path(&home).as_deref())
+            .unwrap_or_else(|| panic!("no command for {}", home.display()));
+        let hooks: serde_json::Value = serde_json::from_str(&codex_hooks_install(None, &base).unwrap()).unwrap();
+        let line = hooks["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap();
+        // A shell that is not there fails the test: it must be tried, not skipped.
+        for (i, sh) in ["cmd /C", "cmd /c", "powershell.exe", "pwsh.exe", "git bash"].into_iter().enumerate() {
+            let at = format!("{name} | {sh} | {line}");
+            let path = pipe(&format!("codex-{h}-{i}"));
+            let server = tokio::spawn(serve(Listener::bind(&path).unwrap(), Duration::from_millis(500), Some(answer)));
+            let mut child = shell(sh, line)
+                .env("UTTER_AGENT_SOCKET", &path)
+                .env("LOCALAPPDATA", root.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|e| panic!("{at}: {e}"));
+            child.stdin.take().unwrap().write_all(PERMISSION.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            let said = || format!("{at}\nout: {}\nerr: {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && out.stderr.is_empty(), "{}", said());
+            let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", said()));
+            // Codex gets no «Always».
+            assert_eq!(printed["hookSpecificOutput"]["decision"], serde_json::json!({"behavior": "allow"}), "{}", said());
+            let req = tokio::time::timeout(Duration::from_secs(5), server).await.expect("the event came").unwrap();
+            assert_eq!((req["source"].as_str(), req["event"].as_str()), (Some("codex"), Some("PermissionRequest")), "{at}");
+            assert_eq!(req["payload"], serde_json::from_str::<serde_json::Value>(PERMISSION).unwrap(), "{at}");
+        }
+    }
 }
