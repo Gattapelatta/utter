@@ -6,7 +6,8 @@
 //! goes right after the window is made (`window_state.rs`, `apply_diff`).
 
 use super::island_rules::{
-    display_key, floating_origin, foreground_fullscreen, px, wanted_ex_style, Foreground, PxRect, WINDOW,
+    display_key, floating_origin, foreground_fullscreen, point_in_window, px, wanted_ex_style, Foreground, PxRect,
+    WINDOW,
 };
 use super::overlay_rest::RestFacts;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -14,7 +15,7 @@ use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONIT
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
 };
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
@@ -74,6 +75,16 @@ fn window_rect(hwnd: HWND) -> Option<PxRect> {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: any handle may be asked about; the rectangle can be written.
     (unsafe { GetWindowRect(hwnd, &mut r) } != 0).then(|| rect(r))
+}
+
+/// The pointer in the window's own points. Safe off the main thread.
+pub fn pointer_in(hwnd: isize) -> Option<(f64, f64)> {
+    let window = hwnd as HWND;
+    let origin = window_rect(window)?;
+    // SAFETY: any handle may be asked about; 0 when the window is gone.
+    let dpi = unsafe { GetDpiForWindow(window) };
+    (dpi > 0).then_some(())?;
+    Some(point_in_window(cursor()?, (origin.x, origin.y), f64::from(dpi) / 96.0))
 }
 
 /// Puts the window above all others without making it active.
@@ -321,6 +332,18 @@ mod tests {
         let rect = place(w.0, &m).expect("placed");
         assert_eq!((rect.x, rect.y), floating_origin(m.work, m.scale));
         assert_eq!((rect.w, rect.h), ((440.0 * m.scale).round() as i32, (230.0 * m.scale).round() as i32));
+    }
+
+    #[test]
+    fn the_pointer_is_found_relative_to_the_window() {
+        let w = Window::new();
+        let m = monitor_at((0, 0)).expect("a display");
+        let rect = place(w.0, &m).expect("placed");
+        let (cursor, point) = (cursor().expect("a pointer"), pointer_in(w.0).expect("a point"));
+        // SAFETY: our own live window.
+        let scale = f64::from(unsafe { GetDpiForWindow(w.0 as _) }) / 96.0;
+        assert_eq!(point, point_in_window(cursor, (rect.x, rect.y), scale));
+        assert_eq!(pointer_in(0), None, "no window, no point");
     }
 
     #[test]

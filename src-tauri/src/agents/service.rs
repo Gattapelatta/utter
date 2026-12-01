@@ -16,6 +16,7 @@ use super::helper_copy;
 use super::install::{self, Detected, HookStyle};
 use super::registry::{AgentView, Card, Registry};
 use super::wire::{home_dir, Request, Source};
+use crate::app::island_rules::PointerRules;
 use crate::app::overlay_rest::Rect;
 use crate::app::tray::Lang;
 use crate::settings::{AgentSettings, Settings};
@@ -548,17 +549,21 @@ pub fn pointer_band(from_top: f64, was_inside: bool) -> (bool, bool) {
 /// 100 ms while a card is open or the pointer is over the ears (hover must feel instant);
 /// 300 ms with only dots (an unseen green dot may stay for hours); 500 ms with bare ears
 /// (pokes); 1 s otherwise. Review 2026-11-10: 10 Hz for a dot was a constant cost.
-pub fn watch_period(view: &AgentView, hover: bool, ears: bool) -> Duration {
+/// `rules.ears_poll` is the least while the ears (or the capsule) are up.
+pub fn watch_period(view: &AgentView, hover: bool, ears: bool, rules: &PointerRules) -> Duration {
     let ms = if view.card.is_some() || hover {
         100
     } else if !view.rows.is_empty() {
         300
-    } else if ears {
-        500
     } else {
         1000
     };
-    Duration::from_millis(ms)
+    let period = Duration::from_millis(ms);
+    if ears {
+        period.min(rules.ears_poll)
+    } else {
+        period
+    }
 }
 
 /// Whether the pointer matters at all (otherwise it is not even read).
@@ -566,12 +571,13 @@ pub fn needs_pointer(view: &AgentView, ears: bool) -> bool {
     !view.rows.is_empty() || view.card.is_some() || ears
 }
 
-// ---------- Where the pointer counts as "on the Drop" ----------
+/// Whether the pointer can open the island or click on it: where only an island on screen can be
+/// hovered, one that is hidden (a game on the whole display) does not see the pointer.
+pub fn pointer_matters(view: &AgentView, ears: bool, rules: &PointerRules) -> bool {
+    needs_pointer(view, ears) && (!rules.only_shown || ears || view.card.is_some())
+}
 
-/// Width of the ears together (the notch ≈ 179 pt and two 36 pt ears, with a little slack).
-const EARS_W: f64 = 260.0;
-/// Height of the ears' strip at the top of the window.
-const EARS_H: f64 = 40.0;
+// ---------- Where the pointer counts as "on the Drop" ----------
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct Zone {
@@ -590,13 +596,13 @@ impl Zone {
 /// The strip at the top of the screen (the notch's height, with a little slack) where the window
 /// never takes clicks: there a full-screen app shows its menu and title bar, and a window taking
 /// the clicks kept them from hiding again (the user 2026-11-10).
-pub const TOP_STRIP: f64 = 36.0;
+pub const TOP_STRIP: f64 = crate::app::island_rules::MAC_POINTER.top_strip;
 
 /// The window takes clicks only right over something to click — `zones`, in the window's own
-/// points, as the island page reports them — and never in the top strip.
-pub fn takes_clicks(win: Rect, cursor: (f64, f64), zones: &[Zone]) -> bool {
+/// points, as the island page reports them — and never in the top strip (the Mac's).
+pub fn takes_clicks(win: Rect, cursor: (f64, f64), zones: &[Zone], rules: &PointerRules) -> bool {
     let (x, y) = (cursor.0 - win.x, cursor.1 - win.y);
-    y >= TOP_STRIP && zones.iter().any(|z| z.contains(x, y))
+    y >= rules.top_strip && zones.iter().any(|z| z.contains(x, y))
 }
 
 /// The island is open: a card, or the pointer over the ears with agents to list — or, with an
@@ -605,12 +611,20 @@ pub fn opens(connected: bool, rows: bool, card: bool, hover: bool) -> bool {
     card || (hover && (rows || connected))
 }
 
-/// The ears (closed) or the whole open island, in the window's screen frame (top-left points).
-pub fn hover_zone(win: Rect, open: bool) -> Zone {
-    if open {
-        return Zone { x: win.x, y: win.y, w: win.w, h: win.h };
+/// Where the pointer keeps the island open, or opens it, in the window's screen frame (top-left
+/// points). Closed: the ears or the capsule. Open: the whole window, or (with `open_slack`) the
+/// island itself — `island`, in the window's own points, once the page has told it — and a little around it.
+pub fn hover_zone(win: Rect, open: bool, island: Option<Zone>, rules: &PointerRules) -> Zone {
+    let (w, h) = rules.closed;
+    let closed = Zone { x: win.x + (win.w - w) / 2.0, y: win.y, w, h };
+    if !open {
+        return closed;
     }
-    Zone { x: win.x + (win.w - EARS_W) / 2.0, y: win.y, w: EARS_W, h: EARS_H }
+    let Some(slack) = rules.open_slack else {
+        return Zone { x: win.x, y: win.y, w: win.w, h: win.h };
+    };
+    let z = island.map_or(closed, |i| Zone { x: win.x + i.x, y: win.y + i.y, ..i });
+    Zone { x: z.x - slack, y: z.y - slack, w: z.w + 2.0 * slack, h: z.h + 2.0 * slack }
 }
 
 // ---------- In the app ----------
@@ -622,6 +636,7 @@ mod glue {
     use crate::agents::{host, transport, wire};
     use crate::app::commands::AppState;
     use crate::app::orchestrator::AppStatus;
+    use crate::app::island_rules::{pointer_rules, HoverDwell};
     use crate::app::{overlay, overlay_rest, tray};
     use tauri::{AppHandle, Emitter, Manager, State};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -630,10 +645,19 @@ mod glue {
     pub struct Agents {
         pub core: Arc<Core>,
         shown: Mutex<Shown>,
-        /// What on the island can be clicked (buttons, rows, the Drop), in window points.
-        hits: Mutex<Vec<Zone>>,
+        /// What the island page tells about itself.
+        hits: Mutex<Hits>,
         /// Woken by pointer moves near the top: the island opens without waiting for a poll.
         wake: Arc<tokio::sync::Notify>,
+    }
+
+    /// In window points.
+    #[derive(Clone, Default)]
+    struct Hits {
+        /// What can be clicked: buttons, rows, the Drop.
+        zones: Vec<Zone>,
+        /// The open island itself.
+        island: Option<Zone>,
     }
 
     /// What the window currently shows for the agents, so only changes go out.
@@ -677,7 +701,7 @@ mod glue {
     pub fn spawn(app: AppHandle) {
         let core = Arc::new(Core::default());
         let wake = Arc::new(tokio::sync::Notify::new());
-        app.manage(Agents { core: core.clone(), shown: Mutex::new(Shown::default()), hits: Mutex::new(Vec::new()), wake: wake.clone() });
+        app.manage(Agents { core: core.clone(), shown: Mutex::new(Shown::default()), hits: Mutex::new(Hits::default()), wake: wake.clone() });
         let _ = app.run_on_main_thread(move || watch_pointer(wake));
         tauri::async_runtime::spawn(listen(app.clone(), core.clone()));
         tauri::async_runtime::spawn(watch(app, core));
@@ -791,9 +815,26 @@ mod glue {
         opens(view.connected, !view.rows.is_empty(), view.card.is_some(), hover)
     }
 
+    /// The window's frame and the pointer, in the same points: the screen's on the Mac, the
+    /// window's own on Windows (see `point_in_window`).
+    #[cfg(not(windows))]
+    fn pointer(app: &AppHandle, cache: &FrameCache) -> Option<(Rect, (f64, f64))> {
+        let point = overlay_rest::cursor_point()?;
+        Some((frame(app, cache)?, point))
+    }
+
+    #[cfg(windows)]
+    fn pointer(_app: &AppHandle, _cache: &FrameCache) -> Option<(Rect, (f64, f64))> {
+        let (w, h) = crate::app::island_rules::WINDOW;
+        Some((Rect { x: 0.0, y: 0.0, w, h }, overlay::pointer()?))
+    }
+
+    type FrameCache = Mutex<Option<(Rect, Instant)>>;
+
     /// The overlay window's frame, read at most once a second: each read waits for the main
     /// thread three times, and the frame changes only when the window is placed.
-    fn frame(app: &AppHandle, cache: &Mutex<Option<(Rect, Instant)>>) -> Option<Rect> {
+    #[cfg(not(windows))]
+    fn frame(app: &AppHandle, cache: &FrameCache) -> Option<Rect> {
         let cached = *cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((r, at)) = cached {
             if at.elapsed() < Duration::from_secs(1) {
@@ -807,6 +848,7 @@ mod glue {
     }
 
     /// The overlay window's frame in screen points (top-left).
+    #[cfg(not(windows))]
     fn window_rect(app: &AppHandle) -> Option<Rect> {
         let w = app.get_webview_window(overlay::LABEL)?;
         let (pos, size, scale) = (w.outer_position().ok()?, w.outer_size().ok()?, w.scale_factor().ok()?);
@@ -819,14 +861,16 @@ mod glue {
     /// The watcher never holds `shown` while it calls into Tauri: window getters and setters wait
     /// for the main thread, where the agent commands lock `shown` (review 2026-11-10: deadlock).
     async fn watch(app: AppHandle, core: Arc<Core>) {
-        let frame_cache: Mutex<Option<(Rect, Instant)>> = Mutex::new(None);
+        let frame_cache: FrameCache = Mutex::new(None);
+        let rules = pointer_rules();
+        let mut dwell = HoverDwell::default();
         loop {
             let Some(agents) = app.try_state::<Agents>() else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
             let hover = agents.shown.lock().unwrap_or_else(|e| e.into_inner()).hover;
-            let period = watch_period(&core.view(), hover, ears_shown(&app));
+            let period = watch_period(&core.view(), hover, ears_shown(&app), rules);
             tokio::select! {
                 _ = tokio::time::sleep(period) => {}
                 _ = agents.wake.notified() => {}
@@ -844,18 +888,16 @@ mod glue {
             let card = view.card.is_some();
             let connected = with_connection(view.clone(), &settings(&app).agents).connected;
             let open = opens(connected, !view.rows.is_empty(), card, hover);
-            let (over, clickable) = if needs_pointer(&view, ears) {
-                match (overlay_rest::cursor_point(), frame(&app, &frame_cache)) {
-                    (Some(p), Some(win)) => {
-                        let over = hover_zone(win, open).contains(p.0, p.1);
-                        let hits = agents.hits.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                        (over, takes_clicks(win, p, &hits))
-                    }
-                    _ => (false, false),
+            let seen = if pointer_matters(&view, ears, rules) { pointer(&app, &frame_cache) } else { None };
+            let (over, clickable) = match seen {
+                Some((win, p)) => {
+                    let hits = agents.hits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let over = hover_zone(win, open, hits.island, rules).contains(p.0, p.1);
+                    (over, takes_clicks(win, p, &hits.zones, rules))
                 }
-            } else {
-                (false, false)
+                None => (false, false),
             };
+            let over = dwell.update(over, open, Instant::now(), rules.dwell);
             // Decide under the lock, act after it.
             let (hover_changed, clickable_changed, force_show, force_hide) = {
                 let mut shown = agents.shown.lock().unwrap_or_else(|e| e.into_inner());
@@ -1011,10 +1053,11 @@ mod glue {
         publish(&app);
     }
 
-    /// The island page tells where its buttons, rows and the Drop are (window points).
+    /// The island page tells where its buttons, rows and the Drop are, and the open island
+    /// itself (window points).
     #[tauri::command]
-    pub fn agent_hit_zones(agents: State<Agents>, zones: Vec<Zone>) {
-        *agents.hits.lock().unwrap_or_else(|e| e.into_inner()) = zones;
+    pub fn agent_hit_zones(agents: State<Agents>, zones: Vec<Zone>, island: Option<Zone>) {
+        *agents.hits.lock().unwrap_or_else(|e| e.into_inner()) = Hits { zones, island };
     }
 
     #[tauri::command]

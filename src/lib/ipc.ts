@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AgentsStatus, AgentView, DraftParts, SessionKey, FreeLimits, HistoryEntry, KeyId, Mode, OverlayState, PermissionsStatus, ProviderKind, Settings, TrialOutcome, UpdateState, UsageDay } from "./types";
 
+/** A rectangle in the overlay window's points. */
+export type Zone = { x: number; y: number; w: number; h: number };
+
 export const ipc = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
@@ -40,7 +43,7 @@ export const ipc = {
   agentPermission: (id: number, choice: "allow" | "always" | "deny" | "open") => invoke<void>("agent_permission", { id, choice }),
   agentOpen: (key: SessionKey) => invoke<void>("agent_open", { key }),
   agentDismiss: () => invoke<void>("agent_dismiss"),
-  agentHitZones: (zones: { x: number; y: number; w: number; h: number }[]) => invoke<void>("agent_hit_zones", { zones }),
+  agentHitZones: (zones: Zone[], island: Zone | null) => invoke<void>("agent_hit_zones", { zones, island }),
   agentSeen: (key: SessionKey) => invoke<void>("agent_seen", { key }),
 };
 

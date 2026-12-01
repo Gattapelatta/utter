@@ -2,6 +2,7 @@
 //! Everything that asks Windows itself is in `win.rs`.
 
 use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
 
 /// The overlay window's size in points (`tauri.conf.json`).
 pub const WINDOW: (f64, f64) = (440.0, 230.0);
@@ -51,6 +52,76 @@ pub fn held_display(current: u32, placed: Option<u32>, island_open: bool) -> u32
         Some(placed) if island_open => placed,
         _ => current,
     }
+}
+
+/// How the pointer opens the island and where the island takes clicks, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerRules {
+    /// Where the closed island is hovered: this size, at the top centre of the window.
+    pub closed: (f64, f64),
+    /// No clicks above this: there a full-screen app of the Mac shows its menu.
+    pub top_strip: f64,
+    /// How long the pointer must rest on the closed island.
+    pub dwell: Duration,
+    /// The open island is left this far outside it; `None`: outside the whole window.
+    pub open_slack: Option<f64>,
+    /// How often the pointer is read at the least while the closed island is on screen.
+    pub ears_poll: Duration,
+    /// Only an island on screen can be hovered.
+    pub only_shown: bool,
+}
+
+/// The ears beside the notch (≈ 179 pt and two ears of 36, with a little slack).
+pub const MAC_POINTER: PointerRules = PointerRules {
+    closed: (260.0, 40.0),
+    top_strip: 36.0,
+    dwell: Duration::ZERO,
+    open_slack: None,
+    ears_poll: Duration::from_millis(500),
+    only_shown: false,
+};
+
+/// Windows: the capsule often lies over tabs, so passing over it on the way to one must not open
+/// it. Nothing wakes the watcher there (no global mouse hook), so it looks more often.
+pub const FLOATING_POINTER: PointerRules = PointerRules {
+    closed: (180.0, 36.0),
+    top_strip: 0.0,
+    dwell: Duration::from_millis(300),
+    open_slack: Some(8.0),
+    ears_poll: Duration::from_millis(100),
+    only_shown: true,
+};
+
+pub fn pointer_rules() -> &'static PointerRules {
+    if cfg!(windows) {
+        &FLOATING_POINTER
+    } else {
+        &MAC_POINTER
+    }
+}
+
+/// Since when the pointer has been over the island without leaving it.
+#[derive(Debug, Default)]
+pub struct HoverDwell {
+    since: Option<Instant>,
+}
+
+impl HoverDwell {
+    /// Whether the island counts as hovered: at once while it is `open`, else after `dwell`.
+    pub fn update(&mut self, over: bool, open: bool, now: Instant, dwell: Duration) -> bool {
+        if !over {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        open || now.duration_since(since) >= dwell
+    }
+}
+
+/// The pointer in the window's own points. Pixels are subtracted first and scaled after that:
+/// displays may have different scales.
+pub fn point_in_window(cursor: (i32, i32), origin: (i32, i32), scale: f64) -> (f64, f64) {
+    (f64::from(cursor.0 - origin.0) / scale, f64::from(cursor.1 - origin.1) / scale)
 }
 
 /// The window the user is in.
@@ -126,10 +197,9 @@ mod tests {
         let ms = Duration::from_millis;
         assert_eq!((MAC_POINTER.closed, MAC_POINTER.top_strip), ((260.0, 40.0), 36.0));
         assert_eq!((MAC_POINTER.dwell, MAC_POINTER.open_slack, MAC_POINTER.ears_poll), (ms(0), None, ms(500)));
-        assert!(!MAC_POINTER.only_shown);
         assert_eq!((FLOATING_POINTER.closed, FLOATING_POINTER.top_strip), ((180.0, 36.0), 0.0));
         assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.open_slack, FLOATING_POINTER.ears_poll), (ms(300), Some(8.0), ms(100)));
-        assert!(FLOATING_POINTER.only_shown);
+        assert_eq!((MAC_POINTER.only_shown, FLOATING_POINTER.only_shown), (false, true));
         assert_eq!(pointer_rules(), if cfg!(windows) { &FLOATING_POINTER } else { &MAC_POINTER });
     }
 

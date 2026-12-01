@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ipc } from "../lib/ipc";
-import { agentDropCentre } from "./drop/islandMotion";
+import { ipc, type Zone } from "../lib/ipc";
+import { agentBox, agentDropCentre } from "./drop/islandMotion";
 import { AnimatePresence } from "motion/react";
 import { Island } from "./drop/Island";
 import type { Notch, View } from "./drop/islandMotion";
@@ -84,17 +84,21 @@ export function Stage({ state, rest, notch, level, now, onClick, draft = null, a
   const sentHits = useRef("");
   useLayoutEffect(() => {
     const island = root.current?.querySelector("[data-island]");
-    const zones: { x: number; y: number; w: number; h: number }[] = [];
+    const zones: Zone[] = [];
+    // The open island itself: on Windows it closes once the pointer is off it.
+    let open: Zone | null = null;
     if (agentOpen && !visible && island) {
       for (const el of island.querySelectorAll("[data-hit]")) zones.push(hitZone(el.getBoundingClientRect()));
       const box = island.getBoundingClientRect();
       const c = agentDropCentre(notch);
       zones.push({ x: box.left + c.x - 22, y: box.top + c.y - 22, w: 44, h: 44 });
+      const shape = agentBox(agentH);
+      open = { x: box.left, y: box.top, w: shape.w, h: shape.h };
     }
-    const key = JSON.stringify(zones);
+    const key = JSON.stringify([zones, open]);
     if (key !== sentHits.current) {
       sentHits.current = key;
-      ipc.agentHitZones(zones).catch(() => {});
+      ipc.agentHitZones(zones, open).catch(() => {});
     }
   });
   const ears = show.kind === "ears" ? <AgentEars notch={notch} dot={show.dot} /> : null;

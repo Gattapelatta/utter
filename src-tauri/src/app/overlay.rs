@@ -196,6 +196,20 @@ pub fn keep(app: &AppHandle) {
     }
 }
 
+/// The overlay's window handle, kept from [`configure`]: asking Tauri for it waits for the main
+/// thread, too much for 10 times a second. The overlay lives as long as Utter.
+#[cfg(windows)]
+static HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The pointer in the overlay window's own points. Safe off the main thread.
+#[cfg(windows)]
+pub fn pointer() -> Option<(f64, f64)> {
+    match HWND.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => None,
+        hwnd => super::win::pointer_in(hwnd),
+    }
+}
+
 #[cfg(windows)]
 fn hwnd(w: &WebviewWindow) -> Option<isize> {
     w.hwnd().ok().map(|h| h.0 as isize)
@@ -383,6 +397,7 @@ pub fn configure(app: &AppHandle) {
     }
     #[cfg(windows)]
     if let Some(hwnd) = app.get_webview_window(LABEL).as_ref().and_then(hwnd) {
+        HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
         super::win::configure(hwnd);
     }
     #[cfg(not(any(target_os = "macos", windows)))]
