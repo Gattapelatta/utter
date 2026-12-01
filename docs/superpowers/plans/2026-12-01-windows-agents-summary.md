@@ -1,8 +1,10 @@
 # Utter для Windows (только агенты) — итоги плана
 
-План `2026-12-01-windows-agents.md`, спецификация `../specs/2026-12-01-windows-agents-design.md` (итоги проверок — §10). Ветка `feat/windows-agents`, **не слита и не выпущена**: первая сборка ждёт проверки пользователем по `../../qa/windows-checklist.md`.
+План `2026-12-01-windows-agents.md`, спецификация `../specs/2026-12-01-windows-agents-design.md` (итоги проверок — §10). Ветка `feat/windows-agents`, **не слита и не выпущена**: вторая сборка ждёт проверки пользователем по `../../qa/windows-checklist.md`.
 
-**Сборка:** коммит `13996b8`, [запуск 46668609743](https://github.com/Gattapelatta/utter/actions/runs/46668609743), файл `utter-windows-13996b8` → `Utter_0.3.0_x64-setup.exe`, SHA-256 `e32e13c140e8e10016ebb4627105803ffff784ff69b53bab84e87c978539409e`, хранится до 2026-12-15.
+**Вторая сборка (остров открывается быстрее, спецификация §11):** коммит `609a1d3`, [запуск 46676759344](https://github.com/Gattapelatta/utter/actions/runs/46676759344), `utter-windows-609a1d3`, SHA-256 `c8c21655bda35b90ae5db947a6adcc162aa2b40ee2845823484ecf72a35f97e2`, хранится до 2026-12-15.
+
+**Первая сборка:** коммит `13996b8`, [запуск 46668609743](https://github.com/Gattapelatta/utter/actions/runs/46668609743), файл `utter-windows-13996b8` → `Utter_0.3.0_x64-setup.exe`, SHA-256 `e32e13c140e8e10016ebb4627105803ffff784ff69b53bab84e87c978539409e`, хранится до 2026-12-15.
 
 ## Исправлено по финальной проверке (свежий ревьюер, opus; fable требует платных кредитов)
 
