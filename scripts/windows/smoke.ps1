@@ -169,7 +169,9 @@ public static class Desk {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+  // Not from PowerShell: it would pass $null as an empty class name, which no window has.
+  public static IntPtr Find(string title) { return FindWindow(null, title); }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -193,8 +195,7 @@ public static class Desk {
   $f.Add_MouseDown({ $script:Clicks++ })
   $f.Show()
   $script:Under = $f
-  $script:Under.Activate()
-  Mouse-Away
+  Focus-Under
   Pause-For 3000
   $m = [regex]::Matches((Read-Shared $Log), 'placed=Some\(PxRect \{ x: (-?\d+), y: (-?\d+), w: (\d+), h: (\d+) \}\)') | Select-Object -Last 1
   Assert $m 'the log does not say where the island is'
@@ -266,9 +267,21 @@ function Find-Button($Bmp) {
   return $at
 }
 
+function Click-At([int]$Px, [int]$Py) {
+  [void][Desk]::SetCursorPos($Px, $Py)
+  Pause-For 100
+  Assert ([Desk]::Click() -eq 2) 'the click was not sent'
+  Pause-For 400
+}
+
+# As a person does it: by a click. Windows lets no program take the focus by itself (the runner's
+# own console has it at first). The window is above the others only for that click, so that
+# Utter stays above it.
 function Focus-Under {
-  $script:Under.Activate()
-  [void][Desk]::SetForegroundWindow($script:Under.Handle)
+  $script:Under.TopMost = $true
+  Click-At 60 500
+  $script:Under.TopMost = $false
+  Mouse-Away
   Pause-For 400
   Assert ([Desk]::GetForegroundWindow() -eq $script:Under.Handle) "the test window is not active, but '$([Desk]::Title([Desk]::GetForegroundWindow()))' is"
 }
@@ -361,7 +374,6 @@ try {
       Check shots {
         Start-Desktop
         $script:Ready = $true
-        Focus-Under
         Assert-Closed (Take-Shot 'rest')
         Send-Work 's1'
         Mouse 220 18
@@ -413,6 +425,7 @@ try {
         }
 
         Check hover {
+          Focus-Under
           Pause-For 800
           $from = Log-Size
           Mouse 220 18
@@ -464,15 +477,20 @@ try {
           # The helper's parent is this script, so «Открыть» must bring its test window forward
           # from behind another program's.
           $code = "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'smoke-other'; " +
-            "`$f.StartPosition = 'Manual'; `$f.Left = 300; `$f.Top = 300; [Windows.Forms.Application]::Run(`$f)"
-          $other = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))
+            "`$f.StartPosition = 'Manual'; `$f.Left = 300; `$f.Top = 300; `$f.TopMost = `$true; [Windows.Forms.Application]::Run(`$f)"
+          # No console, but not `-WindowStyle Hidden`: that would hide the program's first window too.
+          $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe')
+          foreach ($arg in '-NoProfile', '-STA', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) { $info.ArgumentList.Add($arg) }
+          $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+          $other = [Diagnostics.Process]::Start($info)
           $script:Children += $other
           try {
             $window = [IntPtr]::Zero
-            for ($i = 0; $i -lt 200 -and $window -eq [IntPtr]::Zero; $i++) { Pause-For 100; $window = [Desk]::FindWindow($null, 'smoke-other') }
+            for ($i = 0; $i -lt 200 -and $window -eq [IntPtr]::Zero; $i++) { Pause-For 100; $window = [Desk]::Find('smoke-other') }
             Assert ($window -ne [IntPtr]::Zero) 'the other program''s window did not open'
-            [void][Desk]::SetForegroundWindow($window)
             Pause-For 800
+            Click-At 400 450
+            Pause-For 400
             $front = [Desk]::GetForegroundWindow()
             Assert ($front -eq $window) "the other window is not active, but '$([Desk]::Title($front))' is"
             $null = Send claude Stop @{ session_id = 'o1' }
@@ -535,7 +553,7 @@ try {
       if ($script:Forms) {
         $window = [IntPtr]::Zero
         for ($i = 0; $i -lt 100; $i++) {
-          $window = [Desk]::FindWindow($null, 'Utter')
+          $window = [Desk]::Find('Utter')
           if ($window -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($window)) { break }
           Pause-For 100
         }
