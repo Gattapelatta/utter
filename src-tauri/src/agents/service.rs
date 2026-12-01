@@ -977,7 +977,6 @@ mod glue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::install::HookStyle;
     use crate::agents::wire::{Request, Source};
     use serde_json::json;
 
