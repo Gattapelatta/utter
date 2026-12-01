@@ -20,7 +20,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 $ErrorActionPreference = 'Stop'
 
 $Always = 'install', 'start', 'hooks', 'events', 'permission_pending', 'second_start', 'restart', 'idle', 'uninstall'
-$OnDesktop = 'shots', 'click_through', 'hover', 'allow', 'open', 'fullscreen'
+$OnDesktop = 'shots', 'click_through', 'hover', 'allow', 'quick_click', 'open', 'fullscreen', 'card_then_fullscreen', 'text_size'
 $Results = [ordered]@{}
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -286,6 +286,40 @@ function Focus-Under {
   Assert ([Desk]::GetForegroundWindow() -eq $script:Under.Handle) "the test window is not active, but '$([Desk]::Title([Desk]::GetForegroundWindow()))' is"
 }
 
+# A permission request answered by a real click on «Разрешить», without taking the focus.
+function Test-Allow([string]$Session, [string]$Shot) {
+  Focus-Under
+  $helper = Start-Helper claude PermissionRequest @{ session_id = $Session; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
+  Pause-For 2000
+  $bmp = Take-Shot $Shot
+  Assert-Open $bmp
+  $at = Find-Button $bmp
+  $clicks = $script:Clicks
+  $before = [Desk]::GetForegroundWindow()
+  Mouse $at[0] $at[1]
+  Pause-For 500
+  Assert ([Desk]::Click() -eq 2) 'the click was not sent'
+  $printed = Finish-Helper $helper 5
+  $after = [Desk]::GetForegroundWindow()
+  Mouse-Away
+  $decision = ($printed | ConvertFrom-Json).hookSpecificOutput.decision
+  Assert ($decision.behavior -eq 'allow') "the helper printed '$printed'"
+  Assert ($script:Clicks -eq $clicks) 'the click also went to the window under the island'
+  Assert ($before -eq $script:Under.Handle -and $after -eq $before) "the click took the focus: '$([Desk]::Title($after))' is active"
+  End-Session $Session
+  "button at $($at -join ', ')"
+}
+
+function New-Full {
+  $f = [Windows.Forms.Form]::new()
+  $f.Text = 'smoke-full'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'
+  $f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $f.BackColor = [Drawing.Color]::Yellow
+  $f.Show(); $f.Activate()
+  [void][Desk]::SetForegroundWindow($f.Handle)
+  return $f
+}
+
 # ---------- The checks ----------
 
 try {
@@ -450,27 +484,34 @@ try {
           Assert-Closed (Take-Shot 'hover-left')
         }
 
-        Check allow {
+        Check allow { Test-Allow 'a1' 'allow' }
+
+        # A click right after the pointer has come to a button, at different moments of Utter's
+        # look at the pointer: it must never reach the window underneath.
+        Check quick_click {
           Focus-Under
-          $helper = Start-Helper claude PermissionRequest @{ session_id = 'a1'; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
+          $helper = Start-Helper claude PermissionRequest @{ session_id = 'q0'; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
           Pause-For 2000
-          $bmp = Take-Shot 'allow'
-          Assert-Open $bmp
-          $at = Find-Button $bmp
-          $clicks = $script:Clicks
-          $before = [Desk]::GetForegroundWindow()
-          Mouse $at[0] $at[1]
-          Pause-For 500
-          Assert ([Desk]::Click() -eq 2) 'the click was not sent'
-          $printed = Finish-Helper $helper 5
-          $after = [Desk]::GetForegroundWindow()
-          Mouse-Away
-          $decision = ($printed | ConvertFrom-Json).hookSpecificOutput.decision
-          Assert ($decision.behavior -eq 'allow') "the helper printed '$printed'"
-          Assert ($script:Clicks -eq $clicks) 'the click also went to the window under the island'
-          Assert ($before -eq $script:Under.Handle -and $after -eq $before) "the click took the focus: '$([Desk]::Title($after))' is active"
-          End-Session 'a1'
-          "button at $($at -join ', ')"
+          $at = Find-Button (Take-Shot 'quick-click')
+          $null = Send claude SessionEnd @{ session_id = 'q0' }
+          $null = Finish-Helper $helper
+          $through = 0; $answered = 0; $tries = 8
+          for ($i = 1; $i -le $tries; $i++) {
+            Pause-For 1200
+            $helper = Start-Helper claude PermissionRequest @{ session_id = "q$i"; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
+            Pause-For (1800 + 13 * $i)
+            $clicks = $script:Clicks
+            Mouse $at[0] $at[1]
+            Assert ([Desk]::Click() -eq 2) 'the click was not sent'
+            Pause-For 600
+            $through += $script:Clicks - $clicks
+            if ($helper.HasExited) { $answered++ }
+            Mouse-Away
+            $null = Send claude SessionEnd @{ session_id = "q$i" }
+            $null = Finish-Helper $helper
+          }
+          Assert ($through -eq 0 -and $answered -eq $tries) "of $tries quick clicks $through went to the window underneath, $answered answered the agent"
+          "$answered of $tries quick clicks answered the agent"
         }
 
         Check open {
@@ -518,13 +559,8 @@ try {
 
         Check fullscreen {
           Focus-Under
-          $f = [Windows.Forms.Form]::new()
+          $f = New-Full
           try {
-            $f.Text = 'smoke-full'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'
-            $f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $f.BackColor = [Drawing.Color]::Yellow
-            $f.Show(); $f.Activate()
-            [void][Desk]::SetForegroundWindow($f.Handle)
             Pause-For 4500
             Assert ([Desk]::GetForegroundWindow() -eq $f.Handle) 'the full-screen window is not active'
             Assert-Pixel (Take-Shot 'full-hidden') 220 18 'ffffff00' 'the place of the capsule'
@@ -539,6 +575,47 @@ try {
           Focus-Under
           Pause-For 4500
           Assert-Closed (Take-Shot 'full-left')
+        }
+
+        # The card is there first: it must stay when the resting island goes.
+        Check card_then_fullscreen {
+          Focus-Under
+          $helper = Start-Helper claude PermissionRequest @{ session_id = 'f2'; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
+          Pause-For 1500
+          $f = New-Full
+          try {
+            Pause-For 5000
+            Assert ([Desk]::GetForegroundWindow() -eq $f.Handle) 'the full-screen window is not active'
+            Assert (-not $helper.HasExited) 'the request has ended too early'
+            Assert-Open (Take-Shot 'card-then-full') 'ffffff00'
+          } finally {
+            $f.Close(); $f.Dispose()
+            $null = Send claude SessionEnd @{ session_id = 'f2' }
+            $null = Finish-Helper $helper
+          }
+          Pause-For 4500
+        }
+
+        # Windows' «Text size» (not the display's scale) makes the page larger by itself.
+        Check text_size {
+          $key = 'HKCU:\Software\Microsoft\Accessibility'
+          try {
+            New-Item -Force $key | Out-Null
+            Set-ItemProperty $key TextScaleFactor 125 -Type DWord
+            Stop-Utter
+            $null = Start-Utter
+            Focus-Under
+            Pause-For 3000
+            $bmp = Take-Shot 'text-125-rest'
+            $note = Test-Allow 't1' 'text-125-card'
+            Assert-Closed $bmp
+            $note
+          } finally {
+            Remove-ItemProperty $key TextScaleFactor
+            Stop-Utter
+            $null = Start-Utter
+            Pause-For 2000
+          }
         }
       }
     } else {
@@ -612,6 +689,7 @@ try {
       Assert (Test-Path $Copy) 'the lasting copy is gone: the hooks would fail'
       $printed = Finish-Helper (Start-Helper claude Stop @{ session_id = 'u1'; last_assistant_message = 'secret-payload' })
       Assert (-not $printed) "without Utter the helper printed '$printed'"
+      Assert ((Read-Shared $Log) -match 'agent event') 'there is no log to look for the events in'
       $secret = @($Log, "$Logs\utter-agent.log" | Where-Object { (Read-Shared $_) -match 'secret-payload' })
       Assert ($secret.Count -eq 0) "what an event carries is in: $($secret -join ', ')"
       Assert ((Read-Shared $Log) -notmatch 'panic') 'the log has a panic'

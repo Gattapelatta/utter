@@ -13,14 +13,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: utter-windows-f8525cf
+          name: utter-windows-82cee38
           path: installer
-          run-id: 46631497167
+          run-id: 46634380220
           github-token: ${{ github.token }}
       - name: Smoke
         shell: pwsh
         run: |
-          ./spike/smoke.ps1 -Installer (Get-ChildItem installer/*-setup.exe).FullName -Out smoke -Desktop yes -Build f8525cf
+          ./spike/smoke.ps1 -Installer (Get-ChildItem installer/*-setup.exe).FullName -Out smoke -Desktop yes -Build 82cee38
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
