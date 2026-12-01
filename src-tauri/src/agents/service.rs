@@ -1566,8 +1566,8 @@ mod tests {
         assert_eq!(watch_period(&none, false, true, &MAC_POINTER), Duration::from_millis(500));
         assert_eq!(watch_period(&none, false, false, &MAC_POINTER), Duration::from_millis(1000));
         // Windows has no pointer events to wake by: 10 Hz while the island is on screen.
-        assert_eq!(watch_period(&none, false, true, &FLOATING_POINTER), Duration::from_millis(100));
-        assert_eq!(watch_period(&dots, false, true, &FLOATING_POINTER), Duration::from_millis(100));
+        assert_eq!(watch_period(&none, false, true, &FLOATING_POINTER), Duration::from_millis(50));
+        assert_eq!(watch_period(&dots, false, true, &FLOATING_POINTER), Duration::from_millis(50));
         assert_eq!(watch_period(&dots, false, false, &FLOATING_POINTER), Duration::from_millis(300));
         assert_eq!(watch_period(&none, false, false, &FLOATING_POINTER), Duration::from_millis(1000));
         assert_eq!(watch_period(&card, false, false, &FLOATING_POINTER), Duration::from_millis(100));

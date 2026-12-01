@@ -20,7 +20,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 $ErrorActionPreference = 'Stop'
 
 $Always = 'install', 'start', 'hooks', 'events', 'permission_pending', 'second_start', 'restart', 'idle', 'uninstall'
-$OnDesktop = 'shots', 'click_through', 'hover', 'allow', 'quick_click', 'open', 'fullscreen', 'card_then_fullscreen', 'text_size'
+$OnDesktop = 'shots', 'click_through', 'hover', 'hover_time', 'allow', 'quick_click', 'open', 'fullscreen', 'card_then_fullscreen', 'text_size'
 $Results = [ordered]@{}
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -492,11 +492,14 @@ try {
         Check hover {
           Focus-Under
           Pause-For 800
+          # Passing over the capsule on the way to a tab, at different moments of Utter's look.
           $from = Log-Size
-          Mouse 220 18
-          Pause-For 150
-          Mouse-Away
-          Pause-For 800
+          for ($i = 1; $i -le 8; $i++) {
+            Mouse 220 18
+            [Threading.Thread]::Sleep(80)
+            Mouse-Away
+            Pause-For (500 + 13 * $i)
+          }
           Assert ((Log-Since $from) -notmatch 'agents hover over=true') 'a short pass opened the island'
           Assert-Closed (Take-Shot 'hover-short')
           $from = Log-Size
@@ -513,6 +516,44 @@ try {
           Wait-Log $from 'agents hover over=false' 2
           Pause-For 1500
           Assert-Closed (Take-Shot 'hover-left')
+        }
+
+        # How long the island waits: from the pointer's arrival until Utter opens it (its log has
+        # the same clock) and until it is seen to grow. Promised to the user: about 0.15-0.25 s;
+        # required: 0.3 s at most, this machine may be slow. What is seen is only written down.
+        Check hover_time {
+          Focus-Under
+          $opened = @(); $seen = @()
+          $point = [Drawing.Bitmap]::new(1, 1)
+          $g = [Drawing.Graphics]::FromImage($point)
+          for ($i = 1; $i -le 8; $i++) {
+            Mouse-Away
+            Pause-For (1800 + 13 * $i)
+            $from = Log-Size
+            $at = [DateTime]::UtcNow
+            Mouse 220 18
+            $grown = $null
+            while (-not $grown -and ([DateTime]::UtcNow - $at).TotalMilliseconds -lt 2000) {
+              # Just under the closed capsule.
+              $g.CopyFromScreen($script:X + 220, $script:Y + 44, 0, 0, $point.Size)
+              if ($point.GetPixel(0, 0).R -lt 110) { $grown = [DateTime]::UtcNow }
+            }
+            Assert $grown 'the island did not grow within 2 s'
+            Wait-Log $from 'agents hover over=true' 2
+            $line = [regex]::Match((Log-Since $from), '(\S+Z)\s+INFO \S+ agents hover over=true')
+            Assert $line.Success 'the log line has no time'
+            $logged = [DateTimeOffset]::Parse($line.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+            $opened += ($logged - $at).TotalMilliseconds
+            $seen += ($grown - $at).TotalMilliseconds
+          }
+          Mouse-Away
+          Pause-For 1500
+          $g.Dispose(); $point.Dispose()
+          $opened = @($opened | Sort-Object); $seen = @($seen | Sort-Object)
+          $note = '8 times: Utter opens it after {0:N0}-{1:N0} ms (median {2:N0}), it is seen to grow after {3:N0}-{4:N0} ms (median {5:N0})' -f `
+            $opened[0], $opened[-1], $opened[4], $seen[0], $seen[-1], $seen[4]
+          Assert ($opened[-1] -le 300) $note
+          $note
         }
 
         Check allow { Test-Allow 'a1' 'allow' }

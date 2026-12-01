@@ -234,8 +234,6 @@ mod tests {
         for open in [true, false] {
             assert_eq!(next_look(ms(100), open, &MAC_POINTER), ms(100));
         }
-        // The rules of hovering are as they were.
-        assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.ears_poll), (ms(300), ms(100)));
     }
 
     #[test]
@@ -255,6 +253,28 @@ mod tests {
         assert!(HoverDwell::default().update(true, true, t, ms(300)), "over an open card: at once");
     }
 
+    /// The next look is when the wait is over, not at the next regular one (the user 2026-12-01:
+    /// the island opened late).
+    #[test]
+    fn the_wait_ends_on_time() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut d = HoverDwell::default();
+        assert_eq!(d.left(t, ms(150)), None, "nobody is there");
+        d.update(true, false, t, ms(150));
+        assert_eq!(d.left(t, ms(150)), Some(ms(150)));
+        assert_eq!(d.left(t + ms(100), ms(150)), Some(ms(50)));
+        // Over: no reason to look at once again and again.
+        assert_eq!(d.left(t + ms(150), ms(150)), None);
+        assert_eq!(d.left(t + ms(900), ms(150)), None);
+        d.update(false, false, t + ms(901), ms(150));
+        assert_eq!(d.left(t + ms(902), ms(150)), None, "left");
+        // The Mac does not wait at all.
+        let mut mac = HoverDwell::default();
+        mac.update(true, false, t, MAC_POINTER.dwell);
+        assert_eq!(mac.left(t, MAC_POINTER.dwell), None);
+    }
+
     #[test]
     fn the_pointer_in_points_of_the_window() {
         for (scale, want) in [(1.0, (90.0, 30.0)), (1.25, (72.0, 24.0)), (1.5, (60.0, 20.0)), (2.0, (45.0, 15.0))] {
@@ -269,7 +289,7 @@ mod tests {
         assert_eq!((MAC_POINTER.closed, MAC_POINTER.top_strip), ((260.0, 40.0), 36.0));
         assert_eq!((MAC_POINTER.dwell, MAC_POINTER.open_slack, MAC_POINTER.ears_poll), (ms(0), None, ms(500)));
         assert_eq!((FLOATING_POINTER.closed, FLOATING_POINTER.top_strip), ((180.0, 36.0), 0.0));
-        assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.open_slack, FLOATING_POINTER.ears_poll), (ms(300), Some(8.0), ms(100)));
+        assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.open_slack, FLOATING_POINTER.ears_poll), (ms(150), Some(8.0), ms(50)));
         assert_eq!((MAC_POINTER.only_shown, FLOATING_POINTER.only_shown), (false, true));
         assert_eq!(pointer_rules(), if cfg!(windows) { &FLOATING_POINTER } else { &MAC_POINTER });
     }
