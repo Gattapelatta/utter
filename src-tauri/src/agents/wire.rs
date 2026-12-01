@@ -273,6 +273,39 @@ mod tests {
         assert!(endpoint().unwrap().ends_with("Library/Application Support/app.utter.desktop/agents.sock"));
     }
 
+    /// (pid, parent, started)
+    fn chain(pid: i32, procs: &[(i32, i32, u64)]) -> Vec<i32> {
+        chain_of(pid, |wanted| {
+            procs.iter().find(|p| p.0 == wanted).map(|&(pid, parent, started)| Proc { pid, parent, started })
+        })
+    }
+
+    #[test]
+    fn chain_goes_from_parent_to_parent() {
+        assert_eq!(chain(40, &[(40, 30, 400), (30, 20, 300), (20, 10, 300), (10, 5, 100)]), vec![30, 20, 10]);
+        assert_eq!(chain(40, &[]), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn chain_stops_at_a_reused_number() {
+        // Windows keeps a dead parent's number, and gives it to a new program: that one is younger.
+        assert_eq!(chain(40, &[(40, 30, 400), (30, 20, 300), (20, 10, 350), (10, 5, 100)]), vec![30]);
+    }
+
+    #[test]
+    fn chain_stops_where_the_start_is_unknown() {
+        assert_eq!(chain(40, &[(40, 30, 400), (30, 20, 0), (20, 10, 100)]), Vec::<i32>::new());
+        assert_eq!(chain(40, &[(40, 30, 0), (30, 20, 300)]), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn chain_ends_in_a_loop_and_when_long() {
+        assert_eq!(chain(40, &[(40, 30, 9), (30, 20, 9), (20, 40, 9)]), vec![30, 20]);
+        assert_eq!(chain(40, &[(40, 40, 9)]), Vec::<i32>::new());
+        let long: Vec<(i32, i32, u64)> = (1..=100).map(|pid| (pid, pid - 1, 1)).collect();
+        assert_eq!(chain(100, &long).len(), 32);
+    }
+
     #[cfg(unix)]
     #[test]
     fn ancestors_of_this_process_start_with_its_parent() {

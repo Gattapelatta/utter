@@ -94,6 +94,51 @@ mod tests {
         assert_eq!(pick_host(&chain[..2]), None);
     }
 
+    /// Windows, top to bottom: (hwnd, pid, program).
+    fn windows(list: &[(isize, i32, &str)]) -> Vec<WindowInfo> {
+        list.iter().map(|&(hwnd, pid, exe)| WindowInfo { hwnd, pid, exe: exe.to_string() }).collect()
+    }
+
+    #[test]
+    fn the_nearest_parents_top_window_is_opened() {
+        let open = windows(&[(1, 10, "Code.exe"), (2, 20, "WindowsTerminal.exe"), (3, 20, "WindowsTerminal.exe")]);
+        assert_eq!(pick_window(Agent::ClaudeCode, &[30, 20, 10], &open), Some(2));
+        assert_eq!(pick_window(Agent::Codex, &[10, 20], &open), Some(1));
+    }
+
+    #[test]
+    fn explorer_started_everything_and_is_never_opened() {
+        for name in ["explorer.exe", "Explorer.EXE"] {
+            let open = windows(&[(1, 10, name), (2, 5, "Code.exe")]);
+            assert_eq!(pick_window(Agent::ClaudeCode, &[20, 10], &open), None);
+            assert_eq!(pick_window(Agent::ClaudeCode, &[20, 10, 5], &open), Some(2));
+        }
+    }
+
+    #[test]
+    fn without_a_parent_the_agents_only_window_is_opened() {
+        for exe in ["ChatGPT.exe", "Codex.exe", "codex.exe"] {
+            let open = windows(&[(1, 10, "chrome.exe"), (2, 20, exe)]);
+            assert_eq!(pick_window(Agent::Codex, &[99], &open), Some(2), "{exe}");
+            assert_eq!(pick_window(Agent::ClaudeCode, &[99], &open), None, "{exe}");
+        }
+        let open = windows(&[(1, 10, "Claude.exe")]);
+        assert_eq!(pick_window(Agent::ClaudeCode, &[], &open), Some(1));
+        assert_eq!(pick_window(Agent::Codex, &[], &open), None);
+    }
+
+    #[test]
+    fn no_window_is_guessed() {
+        // Which of two is the right one is unknown, and so is whose a terminal is.
+        let open = windows(&[(1, 10, "ChatGPT.exe"), (2, 20, "Codex.exe")]);
+        assert_eq!(pick_window(Agent::Codex, &[99], &open), None);
+        let open = windows(&[(1, 10, "Claude.exe"), (2, 10, "Claude.exe")]);
+        assert_eq!(pick_window(Agent::ClaudeCode, &[99], &open), None);
+        let open = windows(&[(1, 10, "WindowsTerminal.exe")]);
+        assert_eq!(pick_window(Agent::ClaudeCode, &[99], &open), None);
+        assert_eq!(pick_window(Agent::Codex, &[99], &open), None);
+    }
+
     #[test]
     fn codex_falls_back_to_its_app() {
         // Live 2026-11-14: Codex runs hooks where the helper cannot see its parents, so «Открыть»

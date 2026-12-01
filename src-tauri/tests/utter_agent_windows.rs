@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use utter_lib::agents::event::Agent;
 use utter_lib::agents::helper_copy::{self, CopyOutcome};
+use utter_lib::agents::host::pick_window;
 use utter_lib::agents::install::{claude_install, codex_exec_base, codex_hooks_install, HookStyle};
 use utter_lib::agents::transport::{wait_closed, Listener};
-use utter_lib::agents::win_user;
+use utter_lib::agents::{win_host, win_user, wire};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_utter-agent");
 const PERMISSION: &str = r#"{"session_id":"abc","cwd":"C:\\p","tool_name":"Bash","tool_input":{"command":"echo secret-payload Привет"}}"#;
@@ -219,4 +221,48 @@ async fn codex_command_in_every_shell() {
             assert_eq!(req["payload"], serde_json::from_str::<serde_json::Value>(PERMISSION).unwrap(), "{at}");
         }
     }
+}
+
+#[test]
+fn own_parent_is_first() {
+    let mut child = Command::new(HELPER)
+        .args(["claude", "Stop"])
+        .env("UTTER_AGENT_SOCKET", pipe("parent"))
+        .env("LOCALAPPDATA", tempfile::tempdir().unwrap().path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let chain = wire::ancestors(child.id() as i32);
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(chain.first(), Some(&(std::process::id() as i32)), "{chain:?}");
+    assert!(chain.len() > 1, "cargo at least: {chain:?}");
+}
+
+#[test]
+fn a_programs_window_is_found_and_asked_forward() {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; \
+                  $f.Text = 'utter-open-test'; [Windows.Forms.Application]::Run($f)";
+    let mut child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .creation_flags(0x0800_0000) // no console window
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let start = Instant::now();
+    let found = loop {
+        let windows = win_host::windows();
+        assert!(windows.iter().all(|w| w.pid != std::process::id() as i32 && !w.exe.is_empty() && !w.exe.contains('\\')));
+        match pick_window(Agent::ClaudeCode, &[pid], &windows) {
+            None if start.elapsed() < Duration::from_secs(20) => std::thread::sleep(Duration::from_millis(100)),
+            found => break found.map(|hwnd| (hwnd, windows.into_iter().find(|w| w.hwnd == hwnd).unwrap())),
+        }
+    };
+    let brought = found.as_ref().map(|(hwnd, _)| win_host::bring_forward(*hwnd));
+    let _ = child.kill();
+    let _ = child.wait();
+    let (_, window) = found.expect("the window is listed");
+    assert_eq!((window.pid, window.exe.to_lowercase().as_str()), (pid, "powershell.exe"));
+    // Windows may refuse a program the user did not just use; then the window flashes instead.
+    println!("brought: {:?}", brought.unwrap());
 }
