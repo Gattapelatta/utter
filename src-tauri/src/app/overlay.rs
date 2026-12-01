@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+#[cfg(not(windows))]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use super::orchestrator::{OverlaySink, OverlayState};
 use super::overlay_rest::{after_fold, on_pill_state, Presence};
@@ -120,7 +122,7 @@ fn apply(app: &AppHandle, s: &OverlayState, fresh: bool) {
         // The window stays up while the island folds away; see `TauriOverlay::show`.
         OverlayState::Hidden | OverlayState::Cancelled => {
             let _ = app.emit_to(LABEL, "overlay://state", s);
-            let _ = w.set_ignore_cursor_events(true);
+            set_click_through(&w, true);
         }
         _ => {
             // The notch size must reach the page before the state that makes the island grow.
@@ -130,7 +132,7 @@ fn apply(app: &AppHandle, s: &OverlayState, fresh: bool) {
             }
             let _ = app.emit_to(LABEL, "overlay://state", s);
             let clickable = matches!(s, OverlayState::Error { action: Some(_), .. });
-            let _ = w.set_ignore_cursor_events(!clickable);
+            set_click_through(&w, !clickable);
             order_front(&w);
         }
     }
@@ -162,6 +164,48 @@ pub fn hide_window(app: &AppHandle) {
     }
 }
 
+/// Whether clicks go through the window to what lies under it.
+#[cfg(not(windows))]
+pub fn set_click_through(w: &WebviewWindow, on: bool) {
+    let _ = w.set_ignore_cursor_events(on);
+}
+
+/// What `set_click_through` asked for last, so that [`keep`] puts back the same.
+#[cfg(windows)]
+static CLICK_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether clicks go through the window to what lies under it. Never through tao: see `win.rs`.
+#[cfg(windows)]
+pub fn set_click_through(w: &WebviewWindow, on: bool) {
+    CLICK_THROUGH.store(on, std::sync::atomic::Ordering::SeqCst);
+    let window = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        if let Some(hwnd) = hwnd(&window) {
+            // The latest wish, should two of them meet here.
+            super::win::keep_on_top(hwnd, CLICK_THROUGH.load(std::sync::atomic::Ordering::SeqCst));
+        }
+    });
+}
+
+/// Puts back the island's styles if something took them away. Must run on the main thread.
+#[cfg(windows)]
+pub fn keep(app: &AppHandle) {
+    let Some(hwnd) = app.get_webview_window(LABEL).as_ref().and_then(hwnd) else { return };
+    if super::win::visible(hwnd) {
+        super::win::keep_on_top(hwnd, CLICK_THROUGH.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+#[cfg(windows)]
+fn hwnd(w: &WebviewWindow) -> Option<isize> {
+    w.hwnd().ok().map(|h| h.0 as isize)
+}
+
+/// What the page needs to know about the display: the notch, or that the island floats.
+fn screen_event(notch: Option<Notch>, floating: bool) -> serde_json::Value {
+    serde_json::json!({ "notch": notch, "floating": floating })
+}
+
 /// Top-centre of the screen under the mouse; tells the page the notch size there.
 /// In points throughout: displays can have different scales (review 2026-11-07).
 fn place(app: &AppHandle, w: &WebviewWindow) {
@@ -174,20 +218,33 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
         let _ = w.set_position(tauri::LogicalPosition::new(x.round(), y.round()));
         let notch = mac::notch(screen);
         tracing::info!(x, y, ?notch, "overlay placed");
-        let _ = app.emit_to(LABEL, "overlay://screen", serde_json::json!({ "notch": notch }));
+        let _ = app.emit_to(LABEL, "overlay://screen", screen_event(notch, false));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // Without the display under the pointer the island stays where it is.
+        match (hwnd(w), super::win::cursor().and_then(super::win::monitor_at)) {
+            (Some(hwnd), Some(monitor)) => {
+                let placed = super::win::place(hwnd, &monitor);
+                tracing::info!(?monitor, ?placed, "overlay placed");
+            }
+            (hwnd, monitor) => tracing::warn!(?hwnd, ?monitor, "overlay not placed"),
+        }
+        let _ = app.emit_to(LABEL, "overlay://screen", screen_event(None, true));
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     place_by_monitor(app, w);
 }
 
 /// Without the display under the mouse: the primary monitor, no notch.
+#[cfg(not(windows))]
 fn place_by_monitor(app: &AppHandle, w: &WebviewWindow) {
     let monitor = app.primary_monitor().ok().flatten();
     let (Some(m), Ok(size)) = (monitor, w.outer_size()) else { return };
     let (x, y) = island_origin(m.position().x as f64, m.position().y as f64, m.size().width as f64, size.width as f64);
     let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
     tracing::info!(x, y, "overlay placed on the primary monitor");
-    let _ = app.emit_to(LABEL, "overlay://screen", serde_json::json!({ "notch": Option::<Notch>::None }));
+    let _ = app.emit_to(LABEL, "overlay://screen", screen_event(None, false));
 }
 
 #[cfg(target_os = "macos")]
@@ -295,12 +352,26 @@ mod mac {
 #[cfg(target_os = "macos")]
 use mac::{order_front, order_out};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn order_front(w: &WebviewWindow) {
+    if let Some(hwnd) = hwnd(w) {
+        super::win::show(hwnd);
+    }
+}
+
+#[cfg(windows)]
+fn order_out(w: &WebviewWindow) {
+    if let Some(hwnd) = hwnd(w) {
+        super::win::hide(hwnd);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn order_front(w: &WebviewWindow) {
     let _ = w.show();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn order_out(w: &WebviewWindow) {
     let _ = w.hide();
 }
@@ -310,7 +381,11 @@ pub fn configure(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
         mac::configure(&w);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    if let Some(hwnd) = app.get_webview_window(LABEL).as_ref().and_then(hwnd) {
+        super::win::configure(hwnd);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = app;
 }
 

@@ -1,6 +1,96 @@
 //! The rules of the floating island (Windows, spec 2026-12-01 §4): plain numbers in, decisions out.
 //! Everything that asks Windows itself is in `win.rs`.
 
+use std::hash::{Hash, Hasher};
+
+/// The overlay window's size in points (`tauri.conf.json`).
+pub const WINDOW: (f64, f64) = (440.0, 230.0);
+/// Between the top of the work area and the island, in points.
+const GAP: f64 = 8.0;
+
+/// A rectangle in physical pixels of the whole desktop: displays may lie left of the main one or above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PxRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl PxRect {
+    fn covers(&self, other: PxRect) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && self.x + self.w >= other.x + other.w
+            && self.y + self.h >= other.y + other.h
+    }
+}
+
+/// Points as pixels of a display with this scale.
+pub fn px(points: f64, scale: f64) -> i32 {
+    (points * scale).round() as i32
+}
+
+/// Where the overlay window's top left corner goes: centred, just below the top of the display's
+/// work area (a taskbar may be there).
+pub fn floating_origin(work: PxRect, scale: f64) -> (i32, i32) {
+    (work.x + (work.w - px(WINDOW.0, scale)) / 2, work.y + px(GAP, scale))
+}
+
+/// A display as [`super::overlay_rest::RestFacts`] names it. A new scale or work area (a moved
+/// taskbar) gives another name, so the island is placed again.
+pub fn display_key(id: isize, work: PxRect, scale: f64) -> u32 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (id, work, scale.to_bits()).hash(&mut hasher);
+    hasher.finish() as u32
+}
+
+/// The display the island belongs on: an open island stays where it is until it closes.
+pub fn held_display(current: u32, placed: Option<u32>, island_open: bool) -> u32 {
+    match placed {
+        Some(placed) if island_open => placed,
+        _ => current,
+    }
+}
+
+/// The window the user is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Foreground {
+    pub rect: PxRect,
+    pub class: String,
+    /// It has a title bar.
+    pub caption: bool,
+    /// It is Utter's.
+    pub own: bool,
+}
+
+/// A film, a game, slides: it covers the whole display and has no title bar (a maximized window
+/// has one, even where the taskbar hides itself). The desktop is not an app.
+pub fn foreground_fullscreen(f: &Foreground, monitor: PxRect) -> bool {
+    let desktop = f.class == "Progman" || f.class == "WorkerW";
+    !f.own && !f.caption && !desktop && f.rect.covers(monitor)
+}
+
+// Windows' extended window styles (the same numbers as in `windows-sys`, for the tests on the Mac).
+pub const TOPMOST: u32 = 0x0000_0008;
+pub const TRANSPARENT: u32 = 0x0000_0020;
+pub const TOOLWINDOW: u32 = 0x0000_0080;
+pub const APPWINDOW: u32 = 0x0004_0000;
+pub const LAYERED: u32 = 0x0008_0000;
+pub const NOACTIVATE: u32 = 0x0800_0000;
+
+/// The island's styles: on top, never active, not on the taskbar or in Alt+Tab; clicks go through
+/// it (`click_through`) or not. Everything else stays as it is.
+pub fn wanted_ex_style(current: u32, click_through: bool) -> u32 {
+    let through = TRANSPARENT | LAYERED;
+    let always = (current & !(APPWINDOW | through)) | NOACTIVATE | TOOLWINDOW | TOPMOST;
+    if click_through {
+        always | through
+    } else {
+        always
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

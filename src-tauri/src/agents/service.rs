@@ -783,6 +783,14 @@ mod glue {
         app.try_state::<overlay_rest::RestPresence>().and_then(|p| p.0.lock().ok().map(|p| p.shown)).unwrap_or(false)
     }
 
+    /// A card or the list is open.
+    pub fn island_open(app: &AppHandle) -> bool {
+        let Some(agents) = app.try_state::<Agents>() else { return false };
+        let view = with_connection(agents.core.view(), &settings(app).agents);
+        let hover = agents.shown.lock().unwrap_or_else(|e| e.into_inner()).hover;
+        opens(view.connected, !view.rows.is_empty(), view.card.is_some(), hover)
+    }
+
     /// The overlay window's frame, read at most once a second: each read waits for the main
     /// thread three times, and the frame changes only when the window is placed.
     fn frame(app: &AppHandle, cache: &Mutex<Option<(Rect, Instant)>>) -> Option<Rect> {
@@ -872,7 +880,7 @@ mod glue {
             }
             if clickable_changed {
                 if let Some(w) = app.get_webview_window(overlay::LABEL) {
-                    let _ = w.set_ignore_cursor_events(!clickable);
+                    overlay::set_click_through(&w, !clickable);
                 }
             }
             if force_show {

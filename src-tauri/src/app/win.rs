@@ -5,6 +5,222 @@
 //! show itself, and shows one it did with `SW_SHOW`, which may take the focus — its no-focus mark
 //! goes right after the window is made (`window_state.rs`, `apply_diff`).
 
+use super::island_rules::{
+    display_key, floating_origin, foreground_fullscreen, px, wanted_ex_style, Foreground, PxRect, WINDOW,
+};
+use super::overlay_rest::RestFacts;
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, WS_CAPTION,
+};
+
+/// A display, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub id: isize,
+    pub bounds: PxRect,
+    /// Without the taskbar.
+    pub work: PxRect,
+    pub scale: f64,
+}
+
+fn rect(r: RECT) -> PxRect {
+    PxRect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
+}
+
+fn warn(what: &str) {
+    tracing::warn!("{what}: {}", std::io::Error::last_os_error());
+}
+
+// ---------- The pointer and the displays ----------
+
+/// The pointer in physical pixels. `None` on another desktop (locked, a UAC question).
+pub fn cursor() -> Option<(i32, i32)> {
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: a point that can be written.
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+}
+
+/// The display at (or nearest to) this point.
+pub fn monitor_at(point: (i32, i32)) -> Option<Monitor> {
+    // SAFETY: plain values; "nearest" always finds a display while there is one.
+    let id = unsafe { MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: the display just found and an info that can be written and knows its own size.
+    if unsafe { GetMonitorInfoW(id, &mut info) } == 0 {
+        return None;
+    }
+    let (mut dpi, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: the same display and two numbers that can be written.
+    let ok = unsafe { GetDpiForMonitor(id, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) } == 0;
+    let scale = if ok && dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+    Some(Monitor { id: id as isize, bounds: rect(info.rcMonitor), work: rect(info.rcWork), scale })
+}
+
+// ---------- The island's window (on the main thread, which owns it) ----------
+
+fn window_rect(hwnd: HWND) -> Option<PxRect> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: any handle may be asked about; the rectangle can be written.
+    (unsafe { GetWindowRect(hwnd, &mut r) } != 0).then(|| rect(r))
+}
+
+/// Puts the window above all others without making it active.
+fn raise(hwnd: HWND, more: u32) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | more;
+    // SAFETY: Utter's own window; only its order (and frame) changes.
+    if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) } == 0 {
+        warn("overlay not raised");
+    }
+}
+
+/// The styles of a window that never takes the focus; clicks go through it until asked otherwise.
+pub fn configure(hwnd: isize) {
+    keep_on_top(hwnd, true);
+}
+
+/// Puts back what is missing of the island's styles: after sleep or a restart of Explorer it may
+/// lie under other windows. With nothing missing it does nothing: other programs may be on top too.
+pub fn keep_on_top(hwnd: isize, click_through: bool) {
+    let window = hwnd as HWND;
+    // SAFETY: Utter's own window.
+    let current = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+    let wanted = wanted_ex_style(current, click_through);
+    if wanted == current {
+        return;
+    }
+    // "On top" is not a style to write: `raise` sets it.
+    // SAFETY: Utter's own window; `raise` then applies the new styles.
+    unsafe { SetWindowLongW(window, GWL_EXSTYLE, wanted as i32) };
+    raise(window, SWP_FRAMECHANGED);
+}
+
+pub fn show(hwnd: isize) {
+    // SAFETY: Utter's own window; it does not become active.
+    unsafe { ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE) };
+    raise(hwnd as HWND, 0);
+}
+
+pub fn hide(hwnd: isize) {
+    // SAFETY: Utter's own window.
+    unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+}
+
+pub fn visible(hwnd: isize) -> bool {
+    // SAFETY: any handle may be asked about.
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+/// Moves the window to its place on this display and gives it the size it has there. Returns
+/// where it is in the end.
+pub fn place(hwnd: isize, monitor: &Monitor) -> Option<PxRect> {
+    let window = hwnd as HWND;
+    let (x, y) = floating_origin(monitor.work, monitor.scale);
+    let want = PxRect { x, y, w: px(WINDOW.0, monitor.scale), h: px(WINDOW.1, monitor.scale) };
+    // Twice at most: coming to a display with another scale, the window is resized on the way.
+    for _ in 0..2 {
+        // SAFETY: Utter's own window; its order and activity stay as they are.
+        let ok = unsafe {
+            SetWindowPos(window, std::ptr::null_mut(), want.x, want.y, want.w, want.h, SWP_NOZORDER | SWP_NOACTIVATE)
+        };
+        if ok == 0 {
+            warn("overlay not placed");
+        }
+        if window_rect(window) == Some(want) {
+            break;
+        }
+    }
+    window_rect(window)
+}
+
+// ---------- Whether the island rests on screen ----------
+
+/// The window the user is in, if any.
+fn foreground() -> Option<Foreground> {
+    // SAFETY: no arguments; null when no window is active.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() {
+        return None;
+    }
+    let mut class = [0u16; 256];
+    // SAFETY: a buffer that can be written; its length is passed along.
+    let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    let mut pid = 0u32;
+    // SAFETY: any handle may be asked about; `pid` can be written.
+    let style = unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+        GetWindowLongW(window, GWL_STYLE) as u32
+    };
+    Some(Foreground {
+        rect: window_rect(window)?,
+        class: String::from_utf16_lossy(&class[..len]),
+        caption: style & WS_CAPTION == WS_CAPTION,
+        own: pid == std::process::id(),
+    })
+}
+
+/// A game in exclusive full screen, or a presentation. (`QUNS_BUSY` also comes without any.)
+fn game_or_slides() -> bool {
+    let mut state = 0;
+    // SAFETY: a number that can be written.
+    let ok = unsafe { SHQueryUserNotificationState(&mut state) } == 0;
+    ok && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
+}
+
+/// The lock screen and UAC questions are on a desktop of their own, not on `Default`.
+fn locked() -> bool {
+    // SAFETY: plain values; null when this process may not open the desktop.
+    let desktop = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desktop.is_null() {
+        return true;
+    }
+    let mut name = [0u16; 64];
+    let mut needed = 0u32;
+    // SAFETY: an open desktop and a buffer that can be written; its size in bytes is passed
+    // along. The desktop is closed once, here.
+    let ok = unsafe {
+        let ok = GetUserObjectInformationW(
+            desktop.cast(),
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            std::mem::size_of_val(&name) as u32,
+            &mut needed,
+        );
+        CloseDesktop(desktop);
+        ok
+    };
+    let name = String::from_utf16_lossy(&name);
+    ok == 0 || !name.trim_end_matches('\0').eq_ignore_ascii_case("Default")
+}
+
+/// The facts for the display under the pointer.
+pub fn probe(enabled: bool) -> RestFacts {
+    let locked = locked();
+    let Some(m) = cursor().and_then(monitor_at) else {
+        // Nowhere to be: the pointer is on another desktop.
+        return RestFacts { enabled, locked: true, ..Default::default() };
+    };
+    let covered = foreground().is_some_and(|f| foreground_fullscreen(&f, m.bounds));
+    RestFacts {
+        enabled,
+        fullscreen: covered || game_or_slides(),
+        locked,
+        asleep: false,
+        display: display_key(m.id, m.work, m.scale),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

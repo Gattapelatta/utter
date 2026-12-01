@@ -121,9 +121,11 @@ pub fn after_fold(p: &mut Presence) -> bool {
 #[cfg(target_os = "macos")]
 pub use mac::probe;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub use super::win::probe;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn probe(enabled: bool) -> RestFacts {
-    // Windows has no notch rest yet (Plan 3).
     let _ = enabled;
     RestFacts::default()
 }
@@ -164,7 +166,18 @@ pub fn spawn_watcher(
                 _ = tick.tick() => {}
                 _ = wake.notified() => {}
             }
-            let facts = probe(shared.settings().notch_drop);
+            let mut facts = probe(shared.settings().notch_drop);
+            if cfg!(windows) {
+                // Windows: an open island closes before it moves to another display.
+                let placed = presence.lock().ok().and_then(|p| p.display);
+                let open = crate::agents::service::island_open(&app);
+                facts.display = super::island_rules::held_display(facts.display, placed, open);
+            }
+            #[cfg(windows)]
+            {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || overlay::keep(&a));
+            }
             if last != Some(facts) {
                 tracing::info!(?facts, "notch rest facts");
                 last = Some(facts);
