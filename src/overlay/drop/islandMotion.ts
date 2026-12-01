@@ -1,4 +1,8 @@
-export type Notch = { width: number; height: number } | null;
+/** The display's notch; `floating`: no notch, the island floats below the top edge (Windows). */
+export type Notch = { width: number; height: number; floating?: boolean } | null;
+
+/** Not null, yet no notch: ask for `floating` before anything else. */
+export const FLOATING: NonNullable<Notch> = { width: 0, height: 0, floating: true };
 
 /**
  * What the black shape shows: the full island, the draft window (spec 2026-11-06), the ears at
@@ -6,8 +10,24 @@ export type Notch = { width: number; height: number } | null;
  */
 export type View = "open" | "window" | "rest" | "folded" | "agent";
 
-/** A shape hanging from the top edge, centred: width, height, bottom corner radius (pt). */
-export type Box = { w: number; h: number; r: number };
+/**
+ * A shape at the top edge of its window, centred: width, height, bottom corner radius and top
+ * corner radius (pt). On the Mac it hangs from the edge of the screen: no `top`.
+ */
+export type Box = { w: number; h: number; r: number; top?: number };
+
+/**
+ * The floating island, variant B (the user 2026-12-01, «пока» — it may change): the capsule at
+ * rest, the Drop's centre from its left edge, the colours from its right edge, the open island's
+ * corners, and the air above and below what it shows. All in points, all here.
+ */
+export const FLOATING_ISLAND = {
+  rest: { w: 180, h: 36, r: 18, top: 18 },
+  dropX: 21,
+  gridRight: 14,
+  openR: 30,
+  pad: 16,
+};
 
 /** Every shape is cut out of this base: the draft window, the largest of them. */
 const BASE_W = 420;
@@ -29,21 +49,29 @@ const WING_DROP = { x: 37, y: 43 };
 const WING_TIMER = { right: BASE_W - 24, y: 43, scale: 13 / 21 };
 
 /** The agents' island (the user's mockup 2026-11-09): the draft window's width, as tall as its content. */
-export function agentBox(h: number): Box {
-  return { w: BASE_W, h: Math.min(Math.round(h), BASE_H), r: 30 };
+export function agentBox(h: number, notch: Notch = null): Box {
+  const box = { w: BASE_W, h: Math.min(Math.round(h), BASE_H) };
+  return notch?.floating ? { ...box, r: FLOATING_ISLAND.openR, top: FLOATING_ISLAND.openR } : { ...box, r: 30 };
 }
 
-/** The agents' big Drop (44 pt): on the left, 24 pt in, its top 14 pt below the notch. */
+/** Where the agents' island starts to show anything: below the notch, with some air. */
+export function agentTop(notch: Notch): number {
+  return notch?.floating ? FLOATING_ISLAND.pad : (notch?.height ?? 0) + 14;
+}
+
+/** The agents' big Drop (44 pt): on the left, 24 pt in, its top where the island's words start. */
 const AGENT_DROP = 44;
 export function agentDropCentre(notch: Notch): { x: number; y: number } {
-  return { x: 24 + AGENT_DROP / 2, y: (notch?.height ?? 0) + 14 + AGENT_DROP / 2 };
+  return { x: 24 + AGENT_DROP / 2, y: agentTop(notch) + AGENT_DROP / 2 };
 }
 
 export function restBox(notch: Notch): Box {
+  if (notch?.floating) return FLOATING_ISLAND.rest;
   return notch ? { w: notch.width + 2 * EAR_W, h: notch.height, r: EAR_RADIUS } : PLATE;
 }
 
 export function foldedBox(notch: Notch): Box {
+  if (notch?.floating) return { w: PLATE.w, h: 0, r: 0, top: 0 };
   return notch ? { w: notch.width, h: notch.height, r: EAR_RADIUS } : { w: PLATE.w, h: 0, r: 0 };
 }
 
@@ -54,12 +82,19 @@ export function foldedBox(notch: Notch): Box {
  */
 export function clip(b: Box): string {
   const side = (BASE_W - b.w) / 2;
-  return `inset(0px ${side}px ${BASE_H - b.h}px ${side}px round 0px 0px ${b.r}px ${b.r}px)`;
+  const top = b.top ?? 0;
+  return `inset(0px ${side}px ${BASE_H - b.h}px ${side}px round ${top}px ${top}px ${b.r}px ${b.r}px)`;
 }
 
-/** How far the Drop moves from its island place to the left ear (or the plate), and its scale there. */
+/** The middle of the resting Drop: in the left ear, at the capsule's left end, or on the plate. */
+export function restDropCentre(notch: Notch): { x: number; y: number } {
+  if (notch?.floating) return { x: (BASE_W - FLOATING_ISLAND.rest.w) / 2 + FLOATING_ISLAND.dropX, y: FLOATING_ISLAND.rest.h / 2 };
+  return notch ? { x: BASE_W / 2 - notch.width / 2 - EAR_W / 2, y: notch.height / 2 } : { x: BASE_W / 2, y: PLATE.h / 2 };
+}
+
+/** How far the Drop moves from its island place to its place at rest, and its scale there. */
 export function restDropOffset(notch: Notch): { x: number; y: number; scale: number } {
-  const at = notch ? { x: BASE_W / 2 - notch.width / 2 - EAR_W / 2, y: notch.height / 2 } : { x: BASE_W / 2, y: PLATE.h / 2 };
+  const at = restDropCentre(notch);
   return { x: at.x - DROP_AT.x, y: at.y - DROP_AT.y, scale: REST_DROP / 48 };
 }
 
@@ -84,7 +119,7 @@ function motionFor(view: View, cancelled: boolean, reduced: boolean) {
 function boxFor(view: View, notch: Notch, agentH: number): Box {
   switch (view) {
     case "agent":
-      return agentBox(agentH);
+      return agentBox(agentH, notch);
     case "open":
       return ISLAND_BOX;
     case "window":

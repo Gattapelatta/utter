@@ -1,4 +1,4 @@
-import type { Notch } from "../drop/islandMotion";
+import { FLOATING_ISLAND, restDropCentre, type Notch } from "../drop/islandMotion";
 import { DOT_COLOR, type Dot } from "./agentIsland";
 
 /** The island's base width (the ears are centred in it). */
@@ -23,16 +23,20 @@ const CORNER: [number, number][] = [
  * The agents in the ears at rest (spec 2026-11-09 §3.2.1, changed by the user 2026-11-10): the
  * state dot on the Drop in the left ear, drawn over it; in the right ear all three colours,
  * bright, the current one (the Drop's) shimmering. Beside the notch only: nothing is drawn under
- * the camera. Without a notch there is no right ear: only the state dot.
+ * the camera. Without a notch there is no right ear: only the state dot. The floating island
+ * (Windows) has the Drop at its left end and the colours at its right one.
  */
 export function AgentEars({ notch, dot }: { notch: Notch; dot: Dot | null }) {
-  const h = notch?.height ?? 32;
-  const left = notch ? BASE_W / 2 - notch.width / 2 - EAR_W / 2 : BASE_W / 2;
-  const right = notch ? BASE_W / 2 + notch.width / 2 + EAR_W / 2 : null;
   const step = DOT + 4;
-  // The 2 × 2 grid the corner sits in, centred in the right ear.
+  const { x: left, y: middle } = restDropCentre(notch);
+  const right = notch?.floating
+    ? (BASE_W + FLOATING_ISLAND.rest.w) / 2 - FLOATING_ISLAND.gridRight - (DOT + step) / 2
+    : notch
+      ? BASE_W / 2 + notch.width / 2 + EAR_W / 2
+      : null;
+  // The 2 × 2 grid the corner sits in, centred in the right ear (or at the capsule's right end).
   const x0 = (right ?? 0) - (DOT + step) / 2;
-  const y0 = h / 2 - (DOT + step) / 2;
+  const y0 = middle - (DOT + step) / 2;
   return (
     <div data-agent-ears style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
       {dot && (
@@ -41,7 +45,7 @@ export function AgentEars({ notch, dot }: { notch: Notch; dot: Dot | null }) {
         style={{
           position: "absolute",
           left: `${left + 13 - STATE_DOT + 1}px`,
-          top: `${h / 2 + 13 - STATE_DOT + 1}px`,
+          top: `${middle + 13 - STATE_DOT + 1}px`,
           width: STATE_DOT,
           height: STATE_DOT,
           borderRadius: STATE_DOT / 2,

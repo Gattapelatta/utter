@@ -1,17 +1,16 @@
 import { ipc } from "../../lib/ipc";
 import { useT } from "../../i18n";
 import type { AgentCard as Card, AgentKind, AgentRow } from "../../lib/types";
-import type { Notch } from "../drop/islandMotion";
+import { agentTop as top, FLOATING_ISLAND, type Notch } from "../drop/islandMotion";
 import { DOT_COLOR, dotOf, ladderOf, type Dot, type Ladder } from "./agentIsland";
 
 /**
  * The agents' open island (the user's mockup 2026-11-09, asked for again 2026-11-10): the big Drop
  * on the left, the words on its right, the island tinted with the state's colour. Nothing under
- * the camera: everything starts 14 pt below the notch.
+ * the camera: everything starts 14 pt below the notch (`agentTop`).
  */
 const TEXT_LEFT = 84;
 const TEXT_RIGHT = 18;
-const BOTTOM = 14;
 const TITLE_H = 18;
 const LINE_H = 16;
 const BUTTONS_H = 28;
@@ -28,8 +27,8 @@ const MONO_LINES = 3;
 const TEXT = "#e6e8ea";
 const DIM = "#8a9097";
 
-function top(notch: Notch): number {
-  return (notch?.height ?? 0) + 14;
+function bottom(notch: Notch): number {
+  return notch?.floating ? FLOATING_ISLAND.pad : 14;
 }
 
 /** The Drop (44 pt) must fit too, however short the words. */
@@ -70,7 +69,7 @@ function items(show: Shown): number[] {
 export function agentHeight(show: Shown, notch: Notch): number {
   const list = items(show);
   const column = list.reduce((s, h) => s + h, 0) + GAP * (list.length - 1);
-  return Math.max(minHeight(notch), top(notch) + column + BOTTOM);
+  return Math.max(minHeight(notch), top(notch) + column + bottom(notch));
 }
 
 /** The state's colour washing in from the bottom-right corner (the mockup's «отлив»). */

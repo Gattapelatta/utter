@@ -31,7 +31,8 @@ interface Props {
 
 /**
  * Everything the overlay window draws: the island while a recording or its result is shown,
- * the ears while idle, nothing otherwise (the island then folds into the notch and goes away).
+ * the ears (on Windows the floating capsule) while idle, nothing otherwise (the island then folds
+ * into the notch and goes away).
  */
 export function Stage({ state, rest, notch, level, now, onClick, draft = null, agents = NO_AGENTS, hover = false }: Props) {
   const visible = state.kind !== "hidden" && state.kind !== "cancelled";
@@ -92,7 +93,7 @@ export function Stage({ state, rest, notch, level, now, onClick, draft = null, a
       const box = island.getBoundingClientRect();
       const c = agentDropCentre(notch);
       zones.push({ x: box.left + c.x - 22, y: box.top + c.y - 22, w: 44, h: 44 });
-      const shape = agentBox(agentH);
+      const shape = agentBox(agentH, notch);
       open = { x: box.left, y: box.top, w: shape.w, h: shape.h };
     }
     const key = JSON.stringify([zones, open]);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Stage } from "./Stage";
 import { useClock } from "./useClock";
-import type { Notch } from "./drop/islandMotion";
+import { FLOATING, type Notch } from "./drop/islandMotion";
 import { events, ipc } from "../lib/ipc";
 import { useApp } from "../lib/store";
 import type { AgentView, DraftParts, OverlayState } from "../lib/types";
@@ -29,7 +29,7 @@ export function Overlay() {
 
   useEffect(() => {
     const stopStore = useApp.getState().init();
-    const un0 = events.overlayScreen((s) => setNotch(s.notch));
+    const un0 = events.overlayScreen((s) => setNotch(s.floating ? FLOATING : s.notch));
     const un1 = events.overlayState((s) => setState(s));
     // Speech RMS rarely exceeds ~0.3; scale so normal speech reaches ~1.
     const un2 = events.overlayLevel((l) => setLevel(Math.min(1, Math.sqrt(l) * 2.2)));
@@ -133,6 +133,7 @@ function DevStates({
       <button onClick={() => setOn((v) => !v)}>levels</button>
       <button onClick={() => onNotch({ width: 179, height: 32 })}>notch</button>
       <button onClick={() => onNotch(null)}>no notch</button>
+      <button onClick={() => onNotch(FLOATING)}>floating</button>
       <button onClick={() => onRest((r) => !r)}>rest</button>
       <button onClick={() => onDraft({ settled: "Привет, слушай, я посмотрела отчёт по продажам за сентябрь.", interim: "В целом всё" })}>draft</button>
       <button onClick={() => onDraft(null)}>no draft</button>

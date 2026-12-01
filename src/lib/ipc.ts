@@ -47,13 +47,16 @@ export const ipc = {
   agentSeen: (key: SessionKey) => invoke<void>("agent_seen", { key }),
 };
 
+/** The display the overlay is on: its notch, or (`floating`, Windows) an island of its own. */
+export type OverlayScreen = { notch: { width: number; height: number } | null; floating?: boolean };
+
 export const events = {
   overlayState: (cb: (s: OverlayState) => void): Promise<UnlistenFn> =>
     listen<OverlayState>("overlay://state", (e) => cb(e.payload)),
   overlayLevel: (cb: (level: number) => void): Promise<UnlistenFn> =>
     listen<number>("overlay://level", (e) => cb(e.payload)),
-  overlayScreen: (cb: (s: { notch: { width: number; height: number } | null }) => void): Promise<UnlistenFn> =>
-    listen<{ notch: { width: number; height: number } | null }>("overlay://screen", (e) => cb(e.payload)),
+  overlayScreen: (cb: (s: OverlayScreen) => void): Promise<UnlistenFn> =>
+    listen<OverlayScreen>("overlay://screen", (e) => cb(e.payload)),
   overlayDraft: (cb: (d: DraftParts | null) => void): Promise<UnlistenFn> =>
     listen<DraftParts | null>("overlay://draft", (e) => cb(e.payload)),
   overlayRest: (cb: (r: { shown: boolean }) => void): Promise<UnlistenFn> =>
