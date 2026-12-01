@@ -943,7 +943,10 @@ mod glue {
             };
             let hover = agents.shown.lock().unwrap_or_else(|e| e.into_inner()).hover;
             let view = core.view();
-            let next = Instant::now() + watch_period(&view, hover, ears_shown(&app), rules);
+            let now = Instant::now();
+            let period = watch_period(&view, hover, ears_shown(&app), rules);
+            // The island opens as soon as the pointer has rested on it, not at the next look.
+            let next = now + dwell.left(now, rules.dwell).map_or(period, |left| left.min(period));
             let open = hover || view.card.is_some();
             loop {
                 let left = next.saturating_duration_since(Instant::now());

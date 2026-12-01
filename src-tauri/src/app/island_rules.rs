@@ -107,9 +107,10 @@ pub const MAC_POINTER: PointerRules = PointerRules {
 pub const FLOATING_POINTER: PointerRules = PointerRules {
     closed: (180.0, 36.0),
     top_strip: 0.0,
-    dwell: Duration::from_millis(300),
+    // The user 2026-12-01: 0.3 s felt late.
+    dwell: Duration::from_millis(150),
     open_slack: Some(8.0),
-    ears_poll: Duration::from_millis(100),
+    ears_poll: Duration::from_millis(50),
     // Windows' timer ticks every 15.6 ms: less than one tick, so it is the next one.
     click_poll: Some(Duration::from_millis(10)),
     only_shown: true,
@@ -146,6 +147,12 @@ impl HoverDwell {
         }
         let since = *self.since.get_or_insert(now);
         open || now.duration_since(since) >= dwell
+    }
+
+    /// How long the pointer must still rest there. `None`: it is not there, or the wait is over.
+    pub fn left(&self, now: Instant, dwell: Duration) -> Option<Duration> {
+        let left = dwell.checked_sub(now.duration_since(self.since?))?;
+        (!left.is_zero()).then_some(left)
     }
 }
 
