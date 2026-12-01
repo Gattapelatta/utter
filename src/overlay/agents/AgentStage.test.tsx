@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
+import { agentHeight } from "./AgentCard";
 import { Stage } from "../Stage";
 import { useApp } from "../../lib/store";
 import type { AgentRow, AgentView } from "../../lib/types";
@@ -40,6 +41,37 @@ describe("Stage with agents", () => {
     expect(zones().slice(-1)[0]).toHaveLength(3); // Open, OK, the Drop
     rerender(<Stage state={hidden} rest={true} notch={notch} level={0} now={0} agents={{ rows: [row], card: null, paused: false }} />);
     expect(zones().slice(-1)[0]).toEqual([]);
+  });
+
+  it("tells Utter where the open island is, again when only its height changes", () => {
+    // Windows: the island stays open while the pointer is on it, not over the whole window.
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(10, 0, 420, 206));
+    try {
+      invoke.mockClear();
+      const sent = () => invoke.mock.calls.filter((c) => c[0] === "agent_hit_zones").map((c) => c[1] as { zones: unknown[]; island: unknown });
+      const view = (rows: AgentRow[], hover: boolean) => (
+        <Stage state={hidden} rest={true} notch={notch} level={0} now={0} agents={{ rows, card: null, paused: false, connected: true }} hover={hover} />
+      );
+      const two = [row, { ...row, key: { agent: "codex", id: "u" } } as AgentRow, { ...row, key: { agent: "codex", id: "v" } } as AgentRow];
+      const busy = { ...row, actions: ["Reading a.ts", "Editing b.ts"] };
+      const { rerender } = render(view([row], true));
+      expect(sent().slice(-1)[0].island).toEqual({ x: 10, y: 0, w: 420, h: agentHeight({ rows: [row] }, notch) });
+      rerender(view([busy, ...two.slice(1)], true));
+      const before = sent().length;
+      const high = agentHeight({ rows: [busy, ...two.slice(1)] }, notch);
+      expect(high).toBeGreaterThan(agentHeight({ rows: two }, notch));
+      expect(sent().slice(-1)[0].island).toEqual({ x: 10, y: 0, w: 420, h: high });
+      // The same number of rows in the same (mocked) places: only the height is new.
+      rerender(view(two, true));
+      expect(sent().length).toBe(before + 1);
+      expect(sent().slice(-1)[0].island).toEqual({ x: 10, y: 0, w: 420, h: agentHeight({ rows: two }, notch) });
+      rerender(view(two, true));
+      expect(sent().length).toBe(before + 1);
+      rerender(view(two, false));
+      expect(sent().slice(-1)[0]).toEqual({ zones: [], island: null });
+    } finally {
+      rect.mockRestore();
+    }
   });
 
   it("dots sit in the ears at rest, nothing without rows", () => {

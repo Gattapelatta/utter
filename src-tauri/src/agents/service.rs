@@ -1034,6 +1034,7 @@ mod glue {
 mod tests {
     use super::*;
     use crate::agents::wire::{Request, Source};
+    use crate::app::island_rules::{FLOATING_POINTER, MAC_POINTER};
     use serde_json::json;
 
     const HELPER: &str = "/Applications/Utter.app/Contents/MacOS/utter-agent";
@@ -1396,11 +1397,23 @@ mod tests {
         let dots = AgentView { rows: vec![row.clone()], card: None, paused: false, connected: false };
         let card = AgentView { rows: vec![row], card: Some(Card::Done { key }), paused: false, connected: false };
         // An unseen green dot may stay for hours: no 10 Hz polling for it.
-        assert_eq!(watch_period(&dots, false, true), Duration::from_millis(300));
-        assert_eq!(watch_period(&dots, true, true), Duration::from_millis(100));
-        assert_eq!(watch_period(&card, false, true), Duration::from_millis(100));
-        assert_eq!(watch_period(&none, false, true), Duration::from_millis(500));
-        assert_eq!(watch_period(&none, false, false), Duration::from_millis(1000));
+        assert_eq!(watch_period(&dots, false, true, &MAC_POINTER), Duration::from_millis(300));
+        assert_eq!(watch_period(&dots, true, true, &MAC_POINTER), Duration::from_millis(100));
+        assert_eq!(watch_period(&card, false, true, &MAC_POINTER), Duration::from_millis(100));
+        assert_eq!(watch_period(&none, false, true, &MAC_POINTER), Duration::from_millis(500));
+        assert_eq!(watch_period(&none, false, false, &MAC_POINTER), Duration::from_millis(1000));
+        // Windows has no pointer events to wake by: 10 Hz while the island is on screen.
+        assert_eq!(watch_period(&none, false, true, &FLOATING_POINTER), Duration::from_millis(100));
+        assert_eq!(watch_period(&dots, false, true, &FLOATING_POINTER), Duration::from_millis(100));
+        assert_eq!(watch_period(&dots, false, false, &FLOATING_POINTER), Duration::from_millis(300));
+        assert_eq!(watch_period(&none, false, false, &FLOATING_POINTER), Duration::from_millis(1000));
+        assert_eq!(watch_period(&card, false, false, &FLOATING_POINTER), Duration::from_millis(100));
+        // A hidden floating island (a game on the whole display) is not hovered; the Mac as before.
+        assert!(!pointer_matters(&dots, false, &FLOATING_POINTER));
+        assert!(pointer_matters(&dots, true, &FLOATING_POINTER));
+        assert!(pointer_matters(&card, false, &FLOATING_POINTER));
+        assert!(pointer_matters(&dots, false, &MAC_POINTER));
+        assert!(!pointer_matters(&none, false, &MAC_POINTER));
         // Nothing to hover: the pointer is not even read.
         assert!(!needs_pointer(&none, false));
         assert!(needs_pointer(&none, true));
@@ -1516,12 +1529,12 @@ mod tests {
         let win = Rect { x: 100.0, y: 0.0, w: 420.0, h: 206.0 };
         let button = Zone { x: 84.0, y: 120.0, w: 80.0, h: 28.0 };
         let high = Zone { x: 84.0, y: 10.0, w: 80.0, h: 40.0 };
-        assert!(takes_clicks(win, (200.0, 130.0), &[button]));
-        assert!(!takes_clicks(win, (200.0, 100.0), &[button]));
-        assert!(!takes_clicks(win, (300.0, 130.0), &[button]));
-        assert!(!takes_clicks(win, (200.0, TOP_STRIP - 1.0), &[high]));
-        assert!(takes_clicks(win, (200.0, TOP_STRIP), &[high]));
-        assert!(!takes_clicks(win, (200.0, 130.0), &[]));
+        assert!(takes_clicks(win, (200.0, 130.0), &[button], &MAC_POINTER));
+        assert!(!takes_clicks(win, (200.0, 100.0), &[button], &MAC_POINTER));
+        assert!(!takes_clicks(win, (300.0, 130.0), &[button], &MAC_POINTER));
+        assert!(!takes_clicks(win, (200.0, TOP_STRIP - 1.0), &[high], &MAC_POINTER));
+        assert!(takes_clicks(win, (200.0, TOP_STRIP), &[high], &MAC_POINTER));
+        assert!(!takes_clicks(win, (200.0, 130.0), &[], &MAC_POINTER));
     }
 
     #[test]
@@ -1536,12 +1549,44 @@ mod tests {
     #[test]
     fn hover_zone_is_the_ears_or_the_open_island() {
         let win = Rect { x: 100.0, y: 0.0, w: 420.0, h: 206.0 };
-        let ears = hover_zone(win, false);
+        let ears = hover_zone(win, false, None, &MAC_POINTER);
         assert!(ears.contains(310.0, 10.0));
         assert!(!ears.contains(310.0, 60.0));
         assert!(!ears.contains(110.0, 10.0));
-        let open = hover_zone(win, true);
+        let open = hover_zone(win, true, None, &MAC_POINTER);
         assert!(open.contains(110.0, 150.0));
         assert!(!open.contains(90.0, 10.0));
+    }
+
+    const FLOATING: Rect = Rect { x: 0.0, y: 0.0, w: 440.0, h: 230.0 };
+
+    #[test]
+    fn floating_island_is_hovered_over_its_capsule() {
+        let closed = hover_zone(FLOATING, false, None, &FLOATING_POINTER);
+        assert_eq!(closed, Zone { x: 130.0, y: 0.0, w: 180.0, h: 36.0 });
+        assert!(closed.contains(130.0, 0.0) && closed.contains(309.9, 35.9));
+        assert!(!closed.contains(129.9, 10.0) && !closed.contains(310.0, 10.0) && !closed.contains(200.0, 36.0));
+        // An old island rectangle does not matter while it is closed.
+        let island = Zone { x: 10.0, y: 0.0, w: 420.0, h: 112.0 };
+        assert_eq!(hover_zone(FLOATING, false, Some(island), &FLOATING_POINTER), closed);
+    }
+
+    #[test]
+    fn floating_island_stays_open_8_points_around_it() {
+        let island = Zone { x: 10.0, y: 0.0, w: 420.0, h: 112.0 };
+        let open = hover_zone(FLOATING, true, Some(island), &FLOATING_POINTER);
+        assert_eq!(open, Zone { x: 2.0, y: -8.0, w: 436.0, h: 128.0 });
+        // The page has not told its size yet: the capsule, so it does not close at once.
+        let early = hover_zone(FLOATING, true, None, &FLOATING_POINTER);
+        assert_eq!(early, Zone { x: 122.0, y: -8.0, w: 196.0, h: 52.0 });
+    }
+
+    #[test]
+    fn floating_island_takes_clicks_up_to_its_top() {
+        let button = Zone { x: 84.0, y: 10.0, w: 80.0, h: 28.0 };
+        assert!(takes_clicks(FLOATING, (100.0, 20.0), &[button], &FLOATING_POINTER));
+        assert!(!takes_clicks(FLOATING, (100.0, 20.0), &[button], &MAC_POINTER));
+        assert!(!takes_clicks(FLOATING, (200.0, 20.0), &[button], &FLOATING_POINTER));
+        assert!(!takes_clicks(FLOATING, (220.0, 18.0), &[], &FLOATING_POINTER), "at rest they go through");
     }
 }

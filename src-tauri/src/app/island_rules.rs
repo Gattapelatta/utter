@@ -94,6 +94,44 @@ pub fn wanted_ex_style(current: u32, click_through: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_island_opens_after_a_rest_of_the_pointer() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut d = HoverDwell::default();
+        assert!(!d.update(true, false, t, ms(300)));
+        assert!(!d.update(true, false, t + ms(299), ms(300)));
+        assert!(d.update(true, false, t + ms(300), ms(300)));
+        assert!(d.update(true, true, t + ms(310), ms(300)), "an open one does not wait again");
+        assert!(!d.update(false, true, t + ms(320), ms(300)), "left: closed at once");
+        assert!(!d.update(true, false, t + ms(330), ms(300)), "and counted from the start");
+        assert!(!d.update(true, false, t + ms(629), ms(300)));
+        assert!(d.update(true, false, t + ms(630), ms(300)));
+        assert!(HoverDwell::default().update(true, false, t, ms(0)), "the Mac: at once");
+        assert!(HoverDwell::default().update(true, true, t, ms(300)), "over an open card: at once");
+    }
+
+    #[test]
+    fn the_pointer_in_points_of_the_window() {
+        for (scale, want) in [(1.0, (90.0, 30.0)), (1.25, (72.0, 24.0)), (1.5, (60.0, 20.0)), (2.0, (45.0, 15.0))] {
+            assert_eq!(point_in_window((830, 38), (740, 8), scale), want, "{scale}");
+        }
+        assert_eq!(point_in_window((-1500, -350), (-1555, -390), 1.25), (44.0, 32.0));
+    }
+
+    #[test]
+    fn each_system_has_its_rules() {
+        let ms = Duration::from_millis;
+        assert_eq!((MAC_POINTER.closed, MAC_POINTER.top_strip), ((260.0, 40.0), 36.0));
+        assert_eq!((MAC_POINTER.dwell, MAC_POINTER.open_slack, MAC_POINTER.ears_poll), (ms(0), None, ms(500)));
+        assert!(!MAC_POINTER.only_shown);
+        assert_eq!((FLOATING_POINTER.closed, FLOATING_POINTER.top_strip), ((180.0, 36.0), 0.0));
+        assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.open_slack, FLOATING_POINTER.ears_poll), (ms(300), Some(8.0), ms(100)));
+        assert!(FLOATING_POINTER.only_shown);
+        assert_eq!(pointer_rules(), if cfg!(windows) { &FLOATING_POINTER } else { &MAC_POINTER });
+    }
 
     const FULL_HD: PxRect = PxRect { x: 0, y: 0, w: 1920, h: 1080 };
 
