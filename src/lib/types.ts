@@ -53,7 +53,7 @@ export interface AgentSettings {
 export const AGENTS_OFF: AgentSettings = { claude_code: false, codex: false };
 
 /** Rust `agents::service::Link`. */
-export type AgentLink = { kind: "off" } | { kind: "on" } | { kind: "missing" } | { kind: "broken"; message: string };
+export type AgentLink = { kind: "off" } | { kind: "on" } | { kind: "missing" } | { kind: "broken"; message: string } | { kind: "unsupported_path" };
 
 export interface AgentsStatus {
   detected: { claude_code: boolean; codex: boolean };

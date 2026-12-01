@@ -4,12 +4,15 @@
 
 use std::ffi::c_void;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -93,6 +96,16 @@ pub fn process_sid(pid: u32) -> io::Result<String> {
     // SAFETY: not null, so an open handle nobody else owns.
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     token_sid(process.as_raw_handle())
+}
+
+/// The path with Windows' short names (`IVANPE~1`). Where a disk keeps none, the long ones stay.
+pub fn short_path(path: &Path) -> Option<String> {
+    let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = [0u16; 1024];
+    // SAFETY: a NUL-terminated path and a buffer that can be written; its length is passed along.
+    let len = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+    // 0: an error; not less than the buffer: it did not fit.
+    (len > 0 && len < short.len()).then(|| String::from_utf16(&short[..len]).ok()).flatten()
 }
 
 /// Full access for one user, nothing for anyone else, nothing inherited.

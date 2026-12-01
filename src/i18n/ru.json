@@ -219,6 +219,7 @@
   "nav.agents": "Агенты",
   "agents.codex_trust": "В Codex: Settings → Hooks → доверить Utter",
   "agents.missing": "Не нашёл {agent} на этом Mac",
+  "agents.codex_unsupported_path": "Не смог подключить Codex: путь к папке пользователя не поддерживается",
   "agents.broken": "Не смог подключиться: файл настроек {agent} повреждён",
   "onboarding.agents_title": "Подключи агентов",
   "onboarding.agents_body": "Капля будет следить за ними и скажет, когда они закончат",

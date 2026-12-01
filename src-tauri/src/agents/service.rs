@@ -34,6 +34,8 @@ pub enum Link {
     Missing,
     /// Switched on, but its settings file could not be used (and was left alone).
     Broken(String),
+    /// Codex on Windows: no command for the path to the user's folder works in every shell.
+    UnsupportedPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -176,6 +178,19 @@ fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
     }
 }
 
+/// What Codex's hooks run, up to ` codex-hook <Event>`: the link on the Mac, the helper's copy on
+/// Windows (`None`: see `Link::UnsupportedPath`).
+#[cfg(not(windows))]
+fn codex_base(home: &Path) -> Option<String> {
+    Some(install::codex_shell_base(&codex_helper_link(home).to_string_lossy()))
+}
+
+#[cfg(windows)]
+fn codex_base(home: &Path) -> Option<String> {
+    let short = super::win_user::short_path(home);
+    install::codex_exec_base(home.to_str()?, short.as_deref())
+}
+
 fn codex_link(home: &Path, on: bool, found: bool) -> Link {
     if !on {
         return Link::Off;
@@ -183,15 +198,15 @@ fn codex_link(home: &Path, on: bool, found: bool) -> Link {
     if !found {
         return Link::Missing;
     }
-    let link = codex_helper_link(home).to_string_lossy().into_owned();
+    let Some(base) = codex_base(home) else { return Link::UnsupportedPath };
     match read(&codex_file(home)) {
         Err(e) => Link::Broken(e),
         Ok(text) => {
             let text = text.unwrap_or_default();
-            if install::codex_hooks_installed(&text, &link) {
+            if install::codex_hooks_installed(&text, &base) {
                 Link::On
             } else {
-                match install::codex_hooks_install(Some(&text), &link) {
+                match install::codex_hooks_install(Some(&text), &base) {
                     Err(install::InstallError::Corrupt(e)) => Link::Broken(e),
                     Ok(_) => Link::Broken("not connected".into()),
                 }
@@ -241,20 +256,29 @@ pub fn apply_in(
         }
     }
     let link = codex_helper_link(home);
-    let link_text = link.to_string_lossy().into_owned();
     let hooks = codex_file(home);
-    // Windows: not until its command is there (the link above is the Mac's way).
-    if s.codex && detected.codex && !cfg!(windows) {
-        if let Err(e) = point_link(&link, helper) {
-            tracing::warn!("codex helper link not made: {e}");
+    let mut codex_error = None;
+    if s.codex && detected.codex {
+        // The link is the Mac's way: on Windows the hooks run the helper's copy.
+        if !cfg!(windows) {
+            if let Err(e) = point_link(&link, helper) {
+                tracing::warn!("codex helper link not made: {e}");
+            }
         }
-        if let Ok(text) = read(&hooks) {
-            let current = text.unwrap_or_default();
-            if !install::codex_hooks_installed(&current, &link_text) {
-                if let Ok(out) = install::codex_hooks_install(Some(&current), &link_text) {
-                    let _ = write(&hooks, &out).map_err(|e| tracing::warn!("codex hooks not written: {e}"));
+        match (codex_base(home), read(&hooks)) {
+            (Some(base), Ok(text)) => {
+                let current = text.unwrap_or_default();
+                if !install::codex_hooks_installed(&current, &base) {
+                    if let Ok(out) = install::codex_hooks_install(Some(&current), &base) {
+                        if let Err(e) = write(&hooks, &out) {
+                            tracing::warn!("codex hooks not written: {e}");
+                            codex_error = Some(e);
+                        }
+                    }
                 }
             }
+            (None, _) => tracing::warn!("codex not connected: the path to the user's folder is not supported"),
+            (_, Err(_)) => {}
         }
     } else {
         if let Ok(Some(current)) = read(&hooks) {
@@ -276,8 +300,10 @@ pub fn apply_in(
     }
     let kept = None;
     let mut status = status_in(home, helper, s, detected);
-    if let (Link::Broken(why), Some(e)) = (&mut status.claude_code, claude_error) {
-        *why = e;
+    for (link, error) in [(&mut status.claude_code, claude_error), (&mut status.codex, codex_error)] {
+        if let (Link::Broken(why), Some(e)) = (link, error) {
+            *why = e;
+        }
     }
     (status, kept)
 }

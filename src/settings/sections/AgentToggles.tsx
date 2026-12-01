@@ -65,11 +65,13 @@ export function AgentToggles({ onboarding = false }: { onboarding?: boolean }) {
       ? t("agents.missing", { agent: AGENT_NAME[agent] })
       : link?.kind === "broken"
         ? t("agents.broken", { agent: AGENT_NAME[agent] })
-        : agent === "codex" && agents.codex && status && !status.codex_heard
-          ? t("agents.codex_trust")
-          : null;
+        : link?.kind === "unsupported_path"
+          ? t("agents.codex_unsupported_path")
+          : agent === "codex" && agents.codex && status && !status.codex_heard
+            ? t("agents.codex_trust")
+            : null;
     if (!text) return null;
-    const danger = !found || link?.kind === "broken";
+    const danger = !found || link?.kind === "broken" || link?.kind === "unsupported_path";
     const place = onboarding ? "max-w-[200px] text-center" : "mt-0.5";
     return <div className={`${place} text-[12px] leading-snug ${danger ? "text-danger" : "text-text-secondary"}`}>{text}</div>;
   };

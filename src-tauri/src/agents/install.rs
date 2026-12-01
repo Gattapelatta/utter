@@ -224,24 +224,46 @@ const CODEX_STEPS_MATCHER: &str = "^update_plan$";
 /// The hook runs the stable link Utter keeps pointing at itself, never Utter's own path: Codex
 /// trusts a hook by the hash of its text, so the text must not change when Utter moves. No shell
 /// syntax (how Codex runs it is not documented); quotes only when the path has a space.
-fn codex_command(link: &str, event: &str) -> String {
+/// This is the part of the line before ` codex-hook <Event>`.
+pub fn codex_shell_base(link: &str) -> String {
     if link.contains(' ') {
-        format!("\"{link}\" codex-hook {event}")
+        format!("\"{link}\"")
     } else {
-        format!("{link} codex-hook {event}")
+        link.to_string()
     }
 }
 
-fn codex_set(link: &str) -> impl Fn(&str) -> HookCommand + '_ {
-    move |event| HookCommand::line(codex_command(link, event))
+/// The same part on Windows, where Codex runs a hook in the session's own shell (cmd, either
+/// PowerShell or Git Bash): quotes mean different things to them, so there are none, and `/` is
+/// the one separator they all take. With a space in the user's folder, its short name
+/// (`short_home`) is used — only for that folder: in a wholly short path the helper's name
+/// becomes `UTTER-~1.EXE`, and Utter would not know its own hooks. `None`: no form of this path
+/// was tried in those shells (spec 2026-12-01 §5.4, §9).
+pub fn codex_exec_base(home: &str, short_home: Option<&str>) -> Option<String> {
+    let safe = |c: char| c.is_alphanumeric() || r":\/._-~".contains(c);
+    if !home.chars().all(|c| safe(c) || c == ' ') {
+        return None;
+    }
+    let home = if home.contains(' ') { short_home? } else { home };
+    let on_a_drive = matches!(home.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    if !on_a_drive || !home.chars().all(safe) {
+        return None;
+    }
+    let home = home.replace('\\', "/");
+    Some(format!("{}/.utter/bin/utter-agent.exe", home.trim_end_matches('/')))
 }
 
-pub fn codex_hooks_install(current: Option<&str>, link: &str) -> Result<String, InstallError> {
-    hooks_install(current, &HookSet { events: &CODEX_EVENTS, command: &codex_set(link), steps_matcher: CODEX_STEPS_MATCHER })
+fn codex_set(base: &str) -> impl Fn(&str) -> HookCommand + '_ {
+    move |event| HookCommand::line(format!("{base} codex-hook {event}"))
 }
 
-pub fn codex_hooks_installed(current: &str, link: &str) -> bool {
-    hooks_installed(current, &HookSet { events: &CODEX_EVENTS, command: &codex_set(link), steps_matcher: CODEX_STEPS_MATCHER })
+/// `base`: from [`codex_shell_base`] or [`codex_exec_base`].
+pub fn codex_hooks_install(current: Option<&str>, base: &str) -> Result<String, InstallError> {
+    hooks_install(current, &HookSet { events: &CODEX_EVENTS, command: &codex_set(base), steps_matcher: CODEX_STEPS_MATCHER })
+}
+
+pub fn codex_hooks_installed(current: &str, base: &str) -> bool {
+    hooks_installed(current, &HookSet { events: &CODEX_EVENTS, command: &codex_set(base), steps_matcher: CODEX_STEPS_MATCHER })
 }
 
 pub fn codex_hooks_uninstall(current: &str) -> Result<String, InstallError> {
