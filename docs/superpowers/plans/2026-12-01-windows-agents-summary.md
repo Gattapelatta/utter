@@ -66,7 +66,7 @@ RED у тестов Rust по I1, I2, I4 и I5 значит, что без но�
 - Final: Ruling: a maximized app without a title bar counts as full screen (spec §4.3) — cost if wrong: the island hides over such an app
 - Final: Ruling: the bad NSIS download stays unexplained; the hash check stopped it — cost if wrong: none for the build (its own download passed the check)
 - Final: Ruling: the reviewer did not look at the Mac pictures; the pixel comparison with its control stands for them — cost if wrong: a visual difference on the Mac outside the five pictures
-- Final: Ruling: the same card bug (I2) stays on the Mac until the user decides — cost if wrong: there a card open before full screen may vanish
+- Final: Ruling: the same card bug (I2) stays on the Mac: the user decided to leave it for now (2026-12-01) — cost if wrong: there a card open before full screen may vanish
 
 ## Отложенные мелочи
 
