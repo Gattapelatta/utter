@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { PermissionsStatus, Settings } from "../../lib/types";
 import { useApp } from "../../lib/store";
-import { canAdvance, dropAt, dropY, firstIncompleteStep, GROUP_H, OPTICAL_LIFT, STEPS, TOP_Y } from "./steps";
+import { canAdvance, dropAt, dropY, firstIncompleteStep, GROUP_H, OPTICAL_LIFT, STEPS, stepsFor, TOP_Y } from "./steps";
 import { APPLE, createFlight, GLIDE, settled, springEasing, stepFlight } from "./flight";
 
 const listeners: Record<string, (e: { payload: unknown }) => void> = {};
@@ -81,7 +81,7 @@ beforeEach(() => {
   clipboard = null;
   verify = async () => {};
   detected = { claude_code: false, codex: false };
-  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true });
+  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true, dictation: true });
 });
 afterEach(cleanup);
 
@@ -103,6 +103,13 @@ describe("onboarding logic", () => {
   it("drop waits at the centre on steps 1-3 and 6", () => {
     expect(STEPS).toEqual(["welcome", "microphone", "accessibility", "provider", "key", "agents", "trial"]);
     expect(STEPS.map(dropAt)).toEqual(["center", "center", "center", "top", "top", "center", "center"]);
+  });
+
+  it("without dictation there are two steps, whether agents are found or not", () => {
+    expect(stepsFor(true, false)).toEqual(["welcome", "agents"]);
+    expect(stepsFor(false, false)).toEqual(["welcome", "agents"]);
+    expect(stepsFor(true, true)).toEqual(STEPS);
+    expect(stepsFor(false, true)).toEqual(STEPS.filter((s) => s !== "agents"));
   });
 
   it("the centred group sits in the middle of the whole window", () => {
@@ -308,6 +315,44 @@ describe("onboarding flow", { timeout: 30_000 }, () => {
     await act(async () => fireEvent.click(next()));
     await movedOn();
     expect(calls("set_trial").slice(-1)[0]).toEqual({ on: true });
+  });
+
+  it("without dictation: a word about the agents, their switches, done", async () => {
+    useApp.setState({ dictation: false });
+    detected = { claude_code: true, codex: false };
+    const onDone = await mount();
+    await landed();
+    expect(heading()).toBe("Капля следит за агентами");
+    expect(screen.getByText("Увидишь, когда Claude Code или Codex работает, ждёт или закончил.")).toBeTruthy();
+    expect(document.querySelector(".demo")).toBeNull();
+    expect(next().textContent).toBe("Начать");
+    await act(async () => fireEvent.click(screen.getByText("Светлая")));
+    expect(useApp.getState().settings?.theme).toBe("Light");
+    await act(async () => fireEvent.click(next()));
+    await movedOn();
+    expect(heading()).toBe("Подключи агентов");
+    expect(screen.getByRole("switch", { name: "Claude Code" })).toBeTruthy();
+    expect(screen.queryByText("Пропустить")).toBeNull();
+    expect(next().textContent).toBe("Готово");
+    await act(async () => fireEvent.click(next()));
+    await until(() => onDone.mock.calls.length, "the end");
+    expect(useApp.getState().settings).toMatchObject({ onboarding_done: true, autostart: true });
+    await wait(1_200); // longer than the permissions poll
+    for (const cmd of ["permissions_status", "api_key_mask", "clipboard_key", "request_microphone", "set_trial"]) expect(calls(cmd), cmd).toEqual([]);
+  });
+
+  it("without dictation and without agents it says what to do and can be finished", async () => {
+    useApp.setState({ dictation: false });
+    const onDone = await mount();
+    await landed();
+    await act(async () => fireEvent.click(next()));
+    await movedOn();
+    expect(screen.getByText("Не нашёл Claude Code и Codex. Установи их и открой раздел „Агенты“")).toBeTruthy();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+    expect(next().textContent).toBe("Готово");
+    expect(next().disabled).toBe(false);
+    await act(async () => fireEvent.click(next()));
+    await until(() => onDone.mock.calls.length, "the end");
   });
 
   it("trial mode is on only while the trial step is shown", async () => {

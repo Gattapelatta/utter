@@ -39,7 +39,7 @@ const saved = () => invoke.mock.calls.filter((c) => c[0] === "save_settings").ma
 beforeEach(() => {
   invoke.mockClear();
   status = { detected: { claude_code: true, codex: true }, claude_code: { kind: "off" }, codex: { kind: "off" }, codex_heard: false };
-  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true });
+  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true, dictation: true });
 });
 afterEach(cleanup);
 
@@ -66,6 +66,15 @@ describe("Agents section", () => {
     const sw = screen.getByRole("switch", { name: "Claude Code" }) as HTMLButtonElement;
     expect(sw.disabled).toBe(true);
     expect(screen.getByText("Не нашёл Claude Code на этом Mac")).toBeTruthy();
+  });
+
+  it("without dictation it is a computer, not a Mac", async () => {
+    useApp.setState({ dictation: false });
+    status = { ...status, detected: { claude_code: false, codex: false } };
+    await mount();
+    expect(screen.getByText("Не нашёл Claude Code на этом компьютере")).toBeTruthy();
+    expect(screen.getByText("Не нашёл Codex на этом компьютере")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Mac");
   });
 
   it("broken_link_shows_error", async () => {

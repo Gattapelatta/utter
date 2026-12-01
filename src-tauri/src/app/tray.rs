@@ -433,6 +433,35 @@ mod tests {
     }
 
     #[test]
+    fn menu_without_dictation_is_about_agents() {
+        use MenuPart::*;
+        assert_eq!(menu_parts(false, true), vec![Pause, Separator, Settings, Separator, Quit]);
+        assert_eq!(menu_parts(false, false), vec![Settings, Separator, Quit]);
+    }
+
+    #[test]
+    fn menu_with_dictation_is_as_before() {
+        use MenuPart::*;
+        let with_pause = vec![Status, Separator, Mode, Style, Separator, History, Settings, Updates, Pause, Separator, Quit];
+        assert_eq!(menu_parts(true, true), with_pause);
+        let without: Vec<MenuPart> = with_pause.into_iter().filter(|p| *p != Pause).collect();
+        assert_eq!(menu_parts(true, false), without);
+    }
+
+    #[test]
+    fn pause_comes_and_goes_with_its_own_separator() {
+        // What `refresh` inserts (or removes) must turn one menu into the other.
+        for dictation in [true, false] {
+            let (at, parts) = pause_block(dictation);
+            let mut menu = menu_parts(dictation, false);
+            menu.splice(at..at, parts);
+            assert_eq!(menu, menu_parts(dictation, true), "{dictation}");
+        }
+        assert_eq!(pause_block(true), (8, vec![MenuPart::Pause]));
+        assert_eq!(pause_block(false), (0, vec![MenuPart::Pause, MenuPart::Separator]));
+    }
+
+    #[test]
     fn menu_has_pause_when_agent_connected() {
         let mut s = Settings::default();
         assert!(!pause_shown(&s));

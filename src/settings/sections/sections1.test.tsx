@@ -47,7 +47,7 @@ const last = () => saved()[saved().length - 1];
 beforeEach(() => {
   invoke.mockClear();
   document.documentElement.dataset.theme = "dark";
-  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true });
+  useApp.setState({ settings: { ...base }, lang: "ru", theme: "dark", systemDark: true, dictation: true });
 });
 afterEach(cleanup);
 
@@ -56,6 +56,20 @@ describe("general, hotkeys and translation sections", () => {
     render(<General />);
     await act(async () => fireEvent.click(screen.getByText("Нажатие")));
     expect(last()?.record_mode).toBe("Toggle");
+  });
+
+  it("without dictation General has only autostart, the island, the theme and the language", async () => {
+    useApp.setState({ dictation: false });
+    render(<General />);
+    await act(async () => {});
+    const named = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getAttribute("aria-label"));
+    expect(named('[role="switch"]')).toEqual(["Запускать при входе в систему", "Остров на экране"]);
+    expect(named('[role="radiogroup"]')).toEqual(["Тема", "Язык интерфейса"]);
+    expect(document.querySelectorAll(".row")).toHaveLength(4);
+    expect(screen.getByText("Капля ждёт вверху экрана")).toBeTruthy();
+    expect(invoke.mock.calls.some((c) => c[0] === "usage_today")).toBe(false);
+    await act(async () => fireEvent.click(screen.getByRole("switch", { name: "Остров на экране" })));
+    expect(last()?.notch_drop).toBe(false);
   });
 
   it("the Drop in the notch can be switched off", async () => {

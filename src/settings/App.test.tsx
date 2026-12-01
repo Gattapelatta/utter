@@ -2,10 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { Settings } from "../lib/types";
-import { parseRoute } from "./routes";
+import { allowedRoute, NAV_ROUTES, navRoutes, parseRoute, ROUTES } from "./routes";
 
 const listeners: Record<string, (e: { payload: unknown }) => void> = {};
 const calls: string[] = [];
+let dictation: boolean | undefined;
 const settings: Settings = {
   schema_version: 1,
   record_mode: "Hold",
@@ -27,6 +28,7 @@ const settings: Settings = {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
+    if (cmd === "app_info") return { version: "0.3.0", os: "", dictation };
     if (cmd === "get_settings") return { ...settings };
   }),
 }));
@@ -49,6 +51,7 @@ async function mount(hash: string) {
 
 beforeEach(() => {
   calls.length = 0;
+  dictation = undefined;
 });
 afterEach(cleanup);
 
@@ -58,6 +61,46 @@ describe("settings app", () => {
     expect(parseRoute("#/onboarding")).toBe("onboarding");
     expect(parseRoute("#/evil")).toBe("general");
     expect(parseRoute("")).toBe("general");
+  });
+
+  it("without dictation only the agents' pages are left", () => {
+    expect(navRoutes(false)).toEqual(["general", "agents", "about"]);
+    expect(navRoutes(true)).toEqual(NAV_ROUTES);
+    for (const r of ["hotkeys", "translate", "provider", "history", "permissions"] as const) expect(allowedRoute(r, false)).toBe("general");
+    for (const r of ["onboarding", "general", "agents", "about"] as const) expect(allowedRoute(r, false)).toBe(r);
+    for (const r of ROUTES) expect(allowedRoute(r, true)).toBe(r);
+  });
+
+  it("without dictation a hidden page opens General, by address or by event", async () => {
+    dictation = false;
+    await mount("#/history");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Основное");
+    expect([...document.querySelectorAll("[data-nav] button")].map((b) => b.textContent)).toEqual(["Основное", "Агенты", "О приложении"]);
+    act(() => listeners["ui://navigate"]({ payload: "about" }));
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    expect(location.hash).toBe("#/about");
+    act(() => listeners["ui://navigate"]({ payload: "history" }));
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Основное");
+    expect(location.hash).toBe("#/general");
+    expect(calls).not.toContain("history_list");
+  });
+
+  it("the strip for the Mac's window buttons is the Mac's only", async () => {
+    const strips = () => document.querySelectorAll("[data-tauri-drag-region]").length;
+    await mount("#/general");
+    expect(strips()).toBe(2);
+    cleanup();
+    await mount("#/onboarding");
+    expect(strips()).toBe(1);
+    cleanup();
+    dictation = false;
+    // Windows has its own title bar; the strip over the page would take the clicks.
+    await mount("#/general");
+    expect(strips()).toBe(0);
+    cleanup();
+    await mount("#/onboarding");
+    expect(strips()).toBe(0);
   });
 
   it("onboarding hides the sidebar", async () => {

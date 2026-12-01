@@ -27,7 +27,7 @@ const push = (s: UpdateState) => act(() => listeners["ui://update"]?.({ payload:
 beforeEach(() => {
   invoke.mockClear();
   update = { kind: "idle" };
-  useApp.setState({ lang: "ru" });
+  useApp.setState({ lang: "ru", dictation: true });
 });
 afterEach(cleanup);
 
@@ -38,6 +38,20 @@ describe("About", () => {
     await act(async () => fireEvent.click(screen.getByText("Скопировать")));
     expect(invoke.mock.calls.find((c) => c[0] === "copy_text")?.[1]).toEqual({ text: "report" });
     expect(screen.getByText("Скопировано")).toBeTruthy();
+  });
+
+  it("without dictation says nothing about updates or the voice", async () => {
+    useApp.setState({ dictation: false });
+    update = { kind: "available", version: "0.4.0", notes: null };
+    render(<About />);
+    expect(await screen.findByText("0.1.0")).toBeTruthy();
+    expect(screen.queryByText("Обновления")).toBeNull();
+    expect(screen.queryByText("Проверить обновления")).toBeNull();
+    expect(called("update_state") || called("check_updates")).toBe(false);
+    expect(listeners["ui://update"]).toBeUndefined();
+    expect(screen.queryByText("Твой голос — текстом в любом окне.")).toBeNull();
+    expect(screen.getByText("Увидишь, когда Claude Code или Codex работает, ждёт или закончил.")).toBeTruthy();
+    expect(screen.getByText("Скопировать")).toBeTruthy();
   });
 
   it("checks for updates on request", async () => {
