@@ -931,7 +931,29 @@ mod glue {
         publish(app);
     }
 
+    /// Brings the window the session runs in forward. On its own thread: another program may be
+    /// slow to answer. The log has the program and the outcome, never a window's title.
+    #[cfg(windows)]
+    fn open_host(app: &AppHandle, key: &SessionKey) {
+        use crate::agents::win_host;
+        let Some(agents) = app.try_state::<Agents>() else { return };
+        let ancestors = agents.core.ancestors(key).unwrap_or_default();
+        let agent = key.agent;
+        std::thread::spawn(move || {
+            let windows = win_host::windows();
+            let picked = host::pick_window(agent, &ancestors, &windows);
+            match picked.and_then(|hwnd| windows.iter().find(|w| w.hwnd == hwnd)) {
+                Some(w) => {
+                    let outcome = win_host::bring_forward(w.hwnd);
+                    tracing::info!(exe = w.exe, ?outcome, "agent window opened");
+                }
+                None => tracing::info!(?agent, parents = ancestors.len(), windows = windows.len(), "no window for the agent session"),
+            }
+        });
+    }
+
     /// Brings the app the session runs in forward, with its desktop.
+    #[cfg(not(windows))]
     fn open_host(app: &AppHandle, key: &SessionKey) {
         let Some(agents) = app.try_state::<Agents>() else { return };
         let ancestors = agents.core.ancestors(key).unwrap_or_default();

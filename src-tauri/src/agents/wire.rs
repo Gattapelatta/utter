@@ -129,11 +129,46 @@ pub fn stop_output() -> &'static str {
     "{}"
 }
 
+/// The longest chain of parents Utter follows.
+const CHAIN_MAX: usize = 32;
+
+/// A process as Windows lists it. `started`: 0 when unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: i32,
+    pub parent: i32,
+    pub started: u64,
+}
+
+/// Parent pids of `pid`, nearest first. Windows keeps the number of a parent that is gone, and
+/// may give it to a new program: a "parent" younger than its child (or of unknown age) ends the chain.
+pub fn chain_of(pid: i32, find: impl Fn(i32) -> Option<Proc>) -> Vec<i32> {
+    let mut chain = Vec::new();
+    let Some(mut child) = find(pid) else { return chain };
+    while chain.len() < CHAIN_MAX {
+        let Some(parent) = find(child.parent) else { break };
+        let known = child.started != 0 && parent.started != 0;
+        if !known || parent.started > child.started || parent.pid == pid || chain.contains(&parent.pid) {
+            break;
+        }
+        chain.push(parent.pid);
+        child = parent;
+    }
+    chain
+}
+
+/// Parent pids of `pid`, nearest first.
+#[cfg(windows)]
+pub fn ancestors(pid: i32) -> Vec<i32> {
+    chain_of(pid, super::win_proc::finder())
+}
+
 /// Parent pids of `pid`, nearest first, up to (not including) launchd.
+#[cfg(not(windows))]
 pub fn ancestors(pid: i32) -> Vec<i32> {
     let mut chain = Vec::new();
     let mut current = pid;
-    while chain.len() < 32 {
+    while chain.len() < CHAIN_MAX {
         let Some(parent) = parent_of(current) else { break };
         if parent <= 1 {
             break;
@@ -155,7 +190,7 @@ fn parent_of(pid: i32) -> Option<i32> {
     (got == size).then_some(info.pbi_ppid as i32)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn parent_of(_pid: i32) -> Option<i32> {
     None
 }

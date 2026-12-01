@@ -21,6 +21,11 @@ mod client;
 #[allow(dead_code)]
 mod win_user;
 
+#[cfg(windows)]
+#[path = "../agents/win_proc.rs"]
+#[allow(dead_code)]
+mod win_proc;
+
 use std::io::Read;
 use wire::{Reply, Request, Source};
 

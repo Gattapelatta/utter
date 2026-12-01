@@ -34,6 +34,41 @@ pub fn host_to_open(agent: Agent, chain: &[Ancestor]) -> Option<Host> {
     })
 }
 
+// ---------- Windows: there are windows, not apps ----------
+
+/// A window «Открыть» may bring forward. `exe`: the program's file name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub hwnd: isize,
+    pub pid: i32,
+    pub exe: String,
+}
+
+/// The window to bring forward: the top one of the nearest parent that has any. File Explorer
+/// started nearly every program, so it is never the one. Without such a parent (Windows Terminal
+/// is not always among them) — the agent's own app, if it has exactly one window: a guess would
+/// open somebody else's. `windows` go from top to bottom.
+pub fn pick_window(agent: Agent, ancestors: &[i32], windows: &[WindowInfo]) -> Option<isize> {
+    let is = |w: &WindowInfo, names: &[&str]| names.iter().any(|n| w.exe.eq_ignore_ascii_case(n));
+    let of_parent = ancestors
+        .iter()
+        .find_map(|pid| windows.iter().find(|w| w.pid == *pid && !is(w, &["explorer.exe"])));
+    if let Some(w) = of_parent {
+        return Some(w.hwnd);
+    }
+    let own: &[&str] = match agent {
+        Agent::Codex => &["ChatGPT.exe", "Codex.exe"],
+        Agent::ClaudeCode => &["Claude.exe"],
+    };
+    let mut candidates = windows.iter().filter(|w| is(w, own));
+    match (candidates.next(), candidates.next()) {
+        (Some(only), None) => Some(only.hwnd),
+        _ => None,
+    }
+}
+
+// ---------- The Mac: apps ----------
+
 /// Looks the pids up among running apps; only regular (Dock) apps get a bundle id.
 #[cfg(target_os = "macos")]
 pub fn parent_chain(ancestors: &[i32]) -> Vec<Ancestor> {
@@ -67,7 +102,7 @@ pub fn activate(host: &Host) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn activate(host: &Host) {
-    tracing::info!(?host, "opening an app is not supported here yet");
+    tracing::info!(?host, "opening an app this way is the Mac's");
 }
 
 #[cfg(not(target_os = "macos"))]
