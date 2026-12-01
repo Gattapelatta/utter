@@ -10,7 +10,25 @@ const HELPER: &str = env!("CARGO_BIN_EXE_utter-agent");
 
 const PERMISSION: &str = r#"{"session_id":"abc","cwd":"/p","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push origin main"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push origin main"}],"behavior":"allow","destination":"localSettings"}]}"#;
 
+/// macOS checks a program the first time it starts, and cargo copies the helper anew for every
+/// run: all tests waited 91–440 ms for that check (its log, 2026-12-01). One start without
+/// arguments, which does nothing, takes it out of the times below: they are the helper's own.
+fn checked_by_macos() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        assert!(Command::new(HELPER).stdin(Stdio::null()).status().unwrap().success());
+    });
+}
+
+/// Helpers start one at a time (they still run side by side). Two starting at the very same
+/// moment can share a pipe on macOS: one then gets the writing end of the other's stdin, and the
+/// other sees no end of its input until the first has gone (a helper "took" 190–610 ms because
+/// its neighbour was waiting 500 ms for an answer): 14 of 100 runs, with this lock 0 of 100.
+static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn run(socket: &std::path::Path, args: &[&str], stdin: &str) -> (Output, Duration) {
+    checked_by_macos();
+    let starting = START.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     let mut child = Command::new(HELPER)
         .args(args)
@@ -20,6 +38,7 @@ fn run(socket: &std::path::Path, args: &[&str], stdin: &str) -> (Output, Duratio
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    drop(starting);
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     (out, start.elapsed())
