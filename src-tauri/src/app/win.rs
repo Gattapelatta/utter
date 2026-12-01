@@ -403,6 +403,17 @@ mod tests {
     }
 
     #[test]
+    fn the_islands_facts_for_the_diagnostics() {
+        let w = Window::new();
+        let facts = island_facts(w.0);
+        for part in ["PxRect", ", dpi ", ", text 100 %, visible false"] {
+            assert!(facts.contains(part), "{part}: {facts}");
+        }
+        show(w.0);
+        assert!(island_facts(w.0).ends_with("visible true"));
+    }
+
+    #[test]
     fn the_desktop_of_this_session_is_not_locked() {
         // GitHub's desktop is open and the tests run in it.
         let f = probe(true);

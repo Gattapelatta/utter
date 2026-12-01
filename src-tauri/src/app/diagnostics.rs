@@ -322,7 +322,8 @@ mod tests {
         assert!(of("Agents").contains("claude_code"), "{:?}", extra.lines);
         assert!(of("Helper copy").contains("utter-agent.exe"), "{:?}", extra.lines);
         assert!(of("Displays").contains("scale: "), "{:?}", extra.lines);
-        assert!(of("Island").contains("text 100 %"), "{:?}", extra.lines);
+        // A test has no island; with a window: `the_islands_facts_for_the_diagnostics`.
+        assert_eq!(of("Island"), "no window");
         assert!(extra.homes.contains(&crate::agents::wire::home_dir().to_string_lossy().into_owned()));
         assert!(extra.homes.iter().all(|h| !h.starts_with(r"\\")), "{:?}", extra.homes);
     }
