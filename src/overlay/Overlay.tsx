@@ -56,6 +56,17 @@ export function Overlay() {
     };
   }, []);
 
+  // Windows makes the whole page larger with its «Text size» (not only with the display's scale):
+  // Utter gives the window the same size. A change of either resizes the page.
+  const floats = notch?.floating === true;
+  useEffect(() => {
+    if (!floats) return;
+    const tell = () => void ipc.overlayScale(window.devicePixelRatio).catch(() => {});
+    tell();
+    window.addEventListener("resize", tell);
+    return () => window.removeEventListener("resize", tell);
+  }, [floats]);
+
   // Budget §8.4: report the first painted frame of each new recording.
   const wasRecording = useRef(false);
   useEffect(() => {

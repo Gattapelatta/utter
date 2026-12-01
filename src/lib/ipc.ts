@@ -47,6 +47,7 @@ export const ipc = {
   agentOpen: (key: SessionKey) => invoke<void>("agent_open", { key }),
   agentDismiss: () => invoke<void>("agent_dismiss"),
   agentHitZones: (zones: Zone[], island: Zone | null) => invoke<void>("agent_hit_zones", { zones, island }),
+  overlayScale: (scale: number) => invoke<void>("overlay_scale", { scale }),
   agentSeen: (key: SessionKey) => invoke<void>("agent_seen", { key }),
 };
 

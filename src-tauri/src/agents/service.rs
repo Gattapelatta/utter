@@ -35,6 +35,9 @@ pub enum Link {
     Missing,
     /// Switched on, but its settings file could not be used (and was left alone).
     Broken(String),
+    /// Windows: switched on but not connected, though nothing is wrong with the agent's settings
+    /// file itself: no helper, or the file could not be read or written. With the reason.
+    NotConnected(String),
     /// Codex on Windows: no command for the path to the user's folder works in every shell.
     UnsupportedPath,
 }
@@ -155,6 +158,15 @@ fn file_mode(_path: &Path) -> Option<u32> {
     None
 }
 
+/// Not connected for another reason than a damaged file. The Mac's page shows both alike.
+fn not_connected(why: String) -> Link {
+    if cfg!(windows) {
+        Link::NotConnected(why)
+    } else {
+        Link::Broken(why)
+    }
+}
+
 fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
     if !on {
         return Link::Off;
@@ -163,7 +175,7 @@ fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
         return Link::Missing;
     }
     match read(&claude_file(home)) {
-        Err(e) => Link::Broken(e),
+        Err(e) => not_connected(e),
         Ok(text) => {
             let text = text.unwrap_or_default();
             let style = HookStyle::current();
@@ -172,7 +184,7 @@ fn claude_link(home: &Path, helper: &str, on: bool, found: bool) -> Link {
             } else {
                 match install::claude_install(Some(&text), helper, style) {
                     Err(install::InstallError::Corrupt(e)) => Link::Broken(e),
-                    Ok(_) => Link::Broken("not connected".into()),
+                    Ok(_) => not_connected(NOT_CONNECTED.into()),
                 }
             }
         }
@@ -201,7 +213,7 @@ fn codex_link(home: &Path, on: bool, found: bool) -> Link {
     }
     let Some(base) = codex_base(home) else { return Link::UnsupportedPath };
     match read(&codex_file(home)) {
-        Err(e) => Link::Broken(e),
+        Err(e) => not_connected(e),
         Ok(text) => {
             let text = text.unwrap_or_default();
             if install::codex_hooks_installed(&text, &base) {
@@ -209,11 +221,34 @@ fn codex_link(home: &Path, on: bool, found: bool) -> Link {
             } else {
                 match install::codex_hooks_install(Some(&text), &base) {
                     Err(install::InstallError::Corrupt(e)) => Link::Broken(e),
-                    Ok(_) => Link::Broken("not connected".into()),
+                    Ok(_) => not_connected(NOT_CONNECTED.into()),
                 }
             }
         }
     }
+}
+
+/// The file is fine, but Utter's hooks are not all in it.
+const NOT_CONNECTED: &str = "not connected";
+
+/// Why the agents' files could not be written the last time Utter tried.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Failures {
+    pub claude: Option<String>,
+    pub codex: Option<String>,
+}
+
+/// The page asks later, when nothing is written: it gets the reason from [`reconcile`].
+static FAILURES: Mutex<Failures> = Mutex::new(Failures { claude: None, codex: None });
+
+/// "Not connected" with the reason, where there is one.
+fn with_failures(mut status: AgentsStatus, failures: &Failures) -> AgentsStatus {
+    for (link, why) in [(&mut status.claude_code, &failures.claude), (&mut status.codex, &failures.codex)] {
+        if let (true, Some(why)) = (*link == not_connected(NOT_CONNECTED.into()), why) {
+            *link = not_connected(why.clone());
+        }
+    }
+    status
 }
 
 /// Where each agent stands, without changing anything.
@@ -236,6 +271,18 @@ pub fn apply_in(
     prev: Option<Vec<String>>,
     detected: Detected,
 ) -> (AgentsStatus, Option<Vec<String>>) {
+    let (status, kept, _) = apply_and_tell(home, helper, s, prev, detected);
+    (status, kept)
+}
+
+/// [`apply_in`], and what could not be written.
+fn apply_and_tell(
+    home: &Path,
+    helper: &str,
+    s: &AgentSettings,
+    prev: Option<Vec<String>>,
+    detected: Detected,
+) -> (AgentsStatus, Option<Vec<String>>, Failures) {
     let claude = claude_file(home);
     let style = HookStyle::current();
     let mut claude_error = None;
@@ -300,13 +347,8 @@ pub fn apply_in(
         }
     }
     let kept = None;
-    let mut status = status_in(home, helper, s, detected);
-    for (link, error) in [(&mut status.claude_code, claude_error), (&mut status.codex, codex_error)] {
-        if let (Link::Broken(why), Some(e)) = (link, error) {
-            *why = e;
-        }
-    }
-    (status, kept)
+    let failures = Failures { claude: claude_error, codex: codex_error };
+    (with_failures(status_in(home, helper, s, detected), &failures), kept, failures)
 }
 
 /// A path the hooks may point at: not the disk image and not macOS's temporary copy of an app
@@ -363,7 +405,10 @@ pub fn reconcile(mut next: Settings) -> Settings {
         return next;
     };
     let home = home_dir();
-    let (status, prev) = apply_in(&home, &helper, &next.agents, next.agents_codex_prev_notify.take(), install::detect(&home));
+    let detected = install::detect(&home);
+    let (status, prev, failures) =
+        apply_and_tell(&home, &helper, &next.agents, next.agents_codex_prev_notify.take(), detected);
+    *FAILURES.lock().unwrap_or_else(|e| e.into_inner()) = failures;
     tracing::info!(?status, "agents connected");
     next.agents_codex_prev_notify = prev;
     next
@@ -371,12 +416,16 @@ pub fn reconcile(mut next: Settings) -> Settings {
 
 pub fn status(s: &AgentSettings) -> AgentsStatus {
     let home = home_dir();
-    let detected = install::detect(&home);
-    match helper_path() {
-        Some(helper) => status_in(&home, &helper, s, detected),
+    let failures = FAILURES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    status_at(&home, helper_path().as_deref(), s, install::detect(&home), &failures)
+}
+
+fn status_at(home: &Path, helper: Option<&str>, s: &AgentSettings, detected: Detected, failures: &Failures) -> AgentsStatus {
+    match helper {
+        Some(helper) => with_failures(status_in(home, helper, s, detected), failures),
         None => {
-            let broken = |on| if on { Link::Broken("utter-agent not found".into()) } else { Link::Off };
-            AgentsStatus { detected, claude_code: broken(s.claude_code), codex: broken(s.codex), codex_heard: heard_marker(&home).exists() }
+            let broken = |on| if on { not_connected("utter-agent not found".into()) } else { Link::Off };
+            AgentsStatus { detected, claude_code: broken(s.claude_code), codex: broken(s.codex), codex_heard: heard_marker(home).exists() }
         }
     }
 }
@@ -636,7 +685,7 @@ mod glue {
     use crate::agents::{host, transport, wire};
     use crate::app::commands::AppState;
     use crate::app::orchestrator::AppStatus;
-    use crate::app::island_rules::{pointer_rules, HoverDwell};
+    use crate::app::island_rules::{next_look, pointer_rules, HoverDwell};
     use crate::app::{overlay, overlay_rest, tray};
     use tauri::{AppHandle, Emitter, Manager, State};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -815,6 +864,11 @@ mod glue {
         opens(view.connected, !view.rows.is_empty(), view.card.is_some(), hover)
     }
 
+    /// Whether a card is open (a permission request, «закончил» …).
+    pub fn card_open(app: &AppHandle) -> bool {
+        app.try_state::<Agents>().is_some_and(|agents| agents.core.view().card.is_some())
+    }
+
     /// The window's frame and the pointer, in the same points: the screen's on the Mac, the
     /// window's own on Windows (see `point_in_window`).
     #[cfg(not(windows))]
@@ -855,6 +909,24 @@ mod glue {
         Some(Rect { x: pos.x as f64 / scale, y: pos.y as f64 / scale, w: size.width as f64 / scale, h: size.height as f64 / scale })
     }
 
+    /// Between two full looks: whether the window must take clicks now. Only that — hovering has
+    /// its own pace.
+    fn follow_clicks(app: &AppHandle, agents: &Agents, cache: &FrameCache, rules: &PointerRules) {
+        if busy(app) {
+            return;
+        }
+        let clickable = pointer(app, cache).is_some_and(|(win, p)| {
+            let zones = agents.hits.lock().unwrap_or_else(|e| e.into_inner()).zones.clone();
+            takes_clicks(win, p, &zones, rules)
+        });
+        let changed = agents.shown.lock().unwrap_or_else(|e| e.into_inner()).clickable.replace(clickable) != Some(clickable);
+        if changed {
+            if let Some(w) = app.get_webview_window(overlay::LABEL) {
+                overlay::set_click_through(&w, !clickable);
+            }
+        }
+    }
+
     /// Every 100 ms while there are agents, 500 ms while only the ears are up (pokes at the Drop,
     /// spec §3.6), 1 s otherwise: time for cards and permissions, the pointer over the ears,
     /// whether the window takes clicks.
@@ -870,10 +942,20 @@ mod glue {
                 continue;
             };
             let hover = agents.shown.lock().unwrap_or_else(|e| e.into_inner()).hover;
-            let period = watch_period(&core.view(), hover, ears_shown(&app), rules);
-            tokio::select! {
-                _ = tokio::time::sleep(period) => {}
-                _ = agents.wake.notified() => {}
+            let view = core.view();
+            let next = Instant::now() + watch_period(&view, hover, ears_shown(&app), rules);
+            let open = hover || view.card.is_some();
+            loop {
+                let left = next.saturating_duration_since(Instant::now());
+                let nap = next_look(left, open, rules);
+                tokio::select! {
+                    _ = tokio::time::sleep(nap) => {}
+                    _ = agents.wake.notified() => break,
+                }
+                if nap == left {
+                    break;
+                }
+                follow_clicks(&app, &agents, &frame_cache, rules);
             }
             let idle = !busy(&app);
             core.tick(Instant::now(), idle);

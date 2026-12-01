@@ -6,13 +6,17 @@
 //! goes right after the window is made (`window_state.rs`, `apply_diff`).
 
 use super::island_rules::{
-    display_key, floating_origin, foreground_fullscreen, point_in_window, px, wanted_ex_style, Foreground, PxRect,
-    WINDOW,
+    display_key, floating_origin, foreground_fullscreen, point_in_window, px, text_percent, wanted_ex_style, with_text,
+    Foreground, PxRect, WINDOW,
 };
 use super::overlay_rest::RestFacts;
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::core::BOOL;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
 };
@@ -35,6 +39,7 @@ pub struct Monitor {
     pub bounds: PxRect,
     /// Without the taskbar.
     pub work: PxRect,
+    /// Pixels per point of the island: the display's scale and Windows' «Text size» together.
     pub scale: f64,
 }
 
@@ -63,19 +68,59 @@ pub fn cursor() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
 }
 
+/// Windows' «Text size» in percent, as the island's page measures it (see `text_percent`).
+static TEXT: AtomicU32 = AtomicU32::new(100);
+
+/// The page has this many pixels per point. Returns whether «Text size» is another one now.
+pub fn set_page_scale(hwnd: isize, page: f64) -> bool {
+    // SAFETY: any handle may be asked about; 0 when the window is gone.
+    let dpi = unsafe { GetDpiForWindow(hwnd as HWND) };
+    let text = text_percent(page, f64::from(dpi) / 96.0);
+    let changed = TEXT.swap(text, Ordering::SeqCst) != text;
+    if changed {
+        tracing::info!(text, page, dpi, "text size");
+    }
+    changed
+}
+
+/// Where the island's window is and what its size comes from, for the diagnostics.
+pub fn island_facts(hwnd: isize) -> String {
+    // SAFETY: any handle may be asked about; 0 when the window is gone.
+    let dpi = unsafe { GetDpiForWindow(hwnd as HWND) };
+    let text = TEXT.load(Ordering::SeqCst);
+    format!("{:?}, dpi {dpi}, text {text} %, visible {}", window_rect(hwnd as HWND), visible(hwnd))
+}
+
+/// Every display there is.
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn add(id: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, which outlives the whole enumeration.
+        unsafe { (*(list as *mut Vec<HMONITOR>)).push(id) };
+        1
+    }
+    let mut found: Vec<HMONITOR> = Vec::new();
+    // SAFETY: calls `add` on this thread before it returns, with the vector as its data.
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(add), &mut found as *mut _ as LPARAM) };
+    found.into_iter().filter_map(monitor).collect()
+}
+
 /// The display at (or nearest to) this point.
 pub fn monitor_at(point: (i32, i32)) -> Option<Monitor> {
     // SAFETY: plain values; "nearest" always finds a display while there is one.
-    let id = unsafe { MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST) };
+    monitor(unsafe { MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn monitor(id: HMONITOR) -> Option<Monitor> {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: the display just found and an info that can be written and knows its own size.
+    // SAFETY: any display may be asked about, and an info that can be written and knows its own size.
     if unsafe { GetMonitorInfoW(id, &mut info) } == 0 {
         return None;
     }
     let (mut dpi, mut dpi_y) = (0u32, 0u32);
     // SAFETY: the same display and two numbers that can be written.
     let ok = unsafe { GetDpiForMonitor(id, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) } == 0;
-    let scale = if ok && dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+    let display = if ok && dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+    let scale = with_text(display, TEXT.load(Ordering::SeqCst));
     Some(Monitor { id: id as isize, bounds: rect(info.rcMonitor), work: rect(info.rcWork), scale })
 }
 
@@ -94,7 +139,8 @@ pub fn pointer_in(hwnd: isize) -> Option<(f64, f64)> {
     // SAFETY: any handle may be asked about; 0 when the window is gone.
     let dpi = unsafe { GetDpiForWindow(window) };
     (dpi > 0).then_some(())?;
-    Some(point_in_window(cursor()?, (origin.x, origin.y), f64::from(dpi) / 96.0))
+    let scale = with_text(f64::from(dpi) / 96.0, TEXT.load(Ordering::SeqCst));
+    Some(point_in_window(cursor()?, (origin.x, origin.y), scale))
 }
 
 /// Puts the window above all others without making it active.

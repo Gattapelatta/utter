@@ -100,6 +100,12 @@ pub fn hide_after_state(p: &Presence) -> bool {
     !p.shown
 }
 
+/// Whether the delayed hide of the ears still orders the window out. A card that was open stays:
+/// nothing would show it again (final review 2026-12-01; the Mac is as it was).
+pub fn rest_gone(p: &Presence, card: bool) -> bool {
+    !p.busy && hide_after_state(p) && !card
+}
+
 /// A new pill state. Returns whether to move the window to the display under the mouse: only
 /// for the first state after idle — a recording, its result and the fold never change display
 /// (§4.2a). Hidden / cancelled keep the pill busy until [`after_fold`].
@@ -219,7 +225,8 @@ pub fn spawn_watcher(
                             // queued after this check would otherwise be undone by the order-out.
                             let _ = app.run_on_main_thread(move || {
                                 let current = gate.lock().map(|g| g.still_current(gen)).unwrap_or(false);
-                                let gone = presence.lock().map(|p| !p.busy && hide_after_state(&p)).unwrap_or(false);
+                                let card = cfg!(windows) && crate::agents::service::card_open(&a);
+                                let gone = presence.lock().map(|p| rest_gone(&p, card)).unwrap_or(false);
                                 if current && gone {
                                     overlay::hide_window(&a);
                                 }

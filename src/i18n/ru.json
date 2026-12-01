@@ -226,6 +226,7 @@
   "onboarding.agents_welcome_title": "Капля следит за агентами",
   "onboarding.agents_welcome_body": "Увидишь, когда Claude Code или Codex работает, ждёт или закончил.",
   "agents.codex_unsupported_path": "Не смог подключить Codex: путь к папке пользователя не поддерживается",
+  "agents.not_connected": "Не смог подключить {agent}. Выключи его и включи снова. Не поможет — скопируй диагностику в разделе „О приложении“",
   "agents.broken": "Не смог подключиться: файл настроек {agent} повреждён",
   "onboarding.agents_title": "Подключи агентов",
   "onboarding.agents_body": "Капля будет следить за ними и скажет, когда они закончат",

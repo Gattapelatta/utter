@@ -29,6 +29,15 @@ mod win_proc;
 use std::io::Read;
 use wire::{Reply, Request, Source};
 
+/// One line in the helper's log (only Windows has one), never what the event carries.
+fn failed(source: Source, event: &str, stage: &str, code: i32) {
+    if let Some(path) = wire::helper_log_path() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.map(|d| d.as_secs()).unwrap_or(0).to_string();
+        client::log_failure(&path, &wire::log_line(&at, source, event, (stage, code)));
+    }
+}
+
 fn send(req: &Request) -> Option<Reply> {
     let sent = wire::endpoint()
         .map_err(|e| client::SendError::new("endpoint", &e))
@@ -36,11 +45,7 @@ fn send(req: &Request) -> Option<Reply> {
     match sent {
         Ok(reply) => reply,
         Err(e) => {
-            if let Some(path) = wire::helper_log_path() {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-                let at = now.map(|d| d.as_secs()).unwrap_or(0).to_string();
-                client::log_failure(&path, &wire::log_line(&at, req.source, &req.event, (e.stage, e.code)));
-            }
+            failed(req.source, &req.event, e.stage, e.code);
             None
         }
     }
@@ -65,10 +70,12 @@ fn hook(source: Source, event: &str) {
         println!("{}", wire::stop_output());
     }
     let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        return;
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        return failed(source, event, "input", e.raw_os_error().unwrap_or(0));
     }
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&input) else { return };
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&input) else {
+        return failed(source, event, "json", 0);
+    };
     let wants_reply = event == "PermissionRequest";
     let suggestion = if codex { None } else { payload.get("permission_suggestions").and_then(|s| s.get(0)).cloned() };
     let Some(reply) = send(&request(source, event, payload, wants_reply)) else { return };

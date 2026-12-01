@@ -195,6 +195,7 @@ pub fn run() {
             app::commands::open_microphone_settings,
             app::commands::overlay_painted,
             app::commands::overlay_ready,
+            app::commands::overlay_scale,
             app::commands::update_state,
             app::commands::check_updates,
             app::commands::install_update,

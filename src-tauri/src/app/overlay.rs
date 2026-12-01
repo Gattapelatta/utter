@@ -210,6 +210,25 @@ pub fn pointer() -> Option<(f64, f64)> {
     }
 }
 
+/// The page says how many pixels it has per point: with another «Text size» of Windows the whole
+/// island is larger, and so must be its window. Must run on the main thread.
+#[cfg(windows)]
+pub fn page_scale(app: &AppHandle, scale: f64) {
+    let Some(w) = app.get_webview_window(LABEL) else { return };
+    if hwnd(&w).is_some_and(|hwnd| super::win::set_page_scale(hwnd, scale)) {
+        place(app, &w);
+    }
+}
+
+/// See `win::island_facts`.
+#[cfg(windows)]
+pub fn facts() -> String {
+    match HWND.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => "no window".to_string(),
+        hwnd => super::win::island_facts(hwnd),
+    }
+}
+
 #[cfg(windows)]
 fn hwnd(w: &WebviewWindow) -> Option<isize> {
     w.hwnd().ok().map(|h| h.0 as isize)

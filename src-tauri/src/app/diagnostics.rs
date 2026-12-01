@@ -80,6 +80,8 @@ pub fn extra(settings: &Settings) -> DiagnosticsExtra {
         line("System", crate::platform::os_text()),
         line("WebView2", tauri::webview_version().unwrap_or_else(|e| format!("none ({e})"))),
         line("Agents", format!("{:?}", service::status(&settings.agents))),
+        line("Displays", format!("{:?}", super::win::monitors())),
+        line("Island", super::overlay::facts()),
         line("Helper copy", format!("{}: {}", copy.display(), if copy.is_file() { "yes" } else { "no" })),
     ];
     let helper_log = wire::helper_log_path()
@@ -115,6 +117,26 @@ pub fn hide_home(text: &str, homes: &[String]) -> String {
     out
 }
 
+/// What explains a failure and is said only now and then: after a day with agents their events
+/// would leave none of it among the report's last lines.
+const FACTS: [&str; 7] =
+    [" starting", "system: ", "helper copy", "agents connected", "agents socket", "overlay placed", "notch rest facts"];
+
+/// The latest line of each of [`FACTS`] that is not among the last lines.
+fn facts(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let earlier = &lines[..lines.len().saturating_sub(REPORT_LINES)];
+    let last = &lines[earlier.len()..];
+    let mut found: Vec<usize> = FACTS
+        .iter()
+        .filter(|fact| !last.iter().any(|line| line.contains(**fact)))
+        .filter_map(|fact| earlier.iter().rposition(|line| line.contains(fact)))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found.into_iter().map(|i| format!("{}\n", earlier[i])).collect()
+}
+
 fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().collect();
     lines[lines.len().saturating_sub(REPORT_LINES)..].join("\n")
@@ -130,6 +152,7 @@ pub fn report(settings: &Settings, log_dir: &Path, extra: &DiagnosticsExtra) -> 
         for (name, value) in &extra.lines {
             more.push_str(&format!("{name}: {value}\n"));
         }
+        more.push_str(&format!("\nEarlier in the log:\n{}", facts(&log)));
         let helper = if extra.helper_log.trim().is_empty() { "нет записей".to_string() } else { tail(&extra.helper_log) };
         more.push_str(&format!("\nHelper log (last {REPORT_LINES} lines):\n{helper}\n"));
     }

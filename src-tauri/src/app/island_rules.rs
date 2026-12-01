@@ -32,6 +32,22 @@ pub fn px(points: f64, scale: f64) -> i32 {
     (points * scale).round() as i32
 }
 
+/// Windows' «Text size» in percent (100–225): how much larger the page is than its display's
+/// scale makes it. The page measures itself, so the window always fits what it draws.
+pub fn text_percent(page: f64, display: f64) -> u32 {
+    let percent = (page / display * 100.0).round();
+    if percent.is_finite() {
+        percent.clamp(100.0, 225.0) as u32
+    } else {
+        100
+    }
+}
+
+/// Pixels per point of the page.
+pub fn with_text(display: f64, text_percent: u32) -> f64 {
+    display * f64::from(text_percent) / 100.0
+}
+
 /// Where the overlay window's top left corner goes: centred, just below the top of the display's
 /// work area (a taskbar may be there).
 pub fn floating_origin(work: PxRect, scale: f64) -> (i32, i32) {
@@ -67,6 +83,10 @@ pub struct PointerRules {
     pub open_slack: Option<f64>,
     /// How often the pointer is read at the least while the closed island is on screen.
     pub ears_poll: Duration,
+    /// While the island is open: how often to look whether the window must take clicks, between
+    /// the looks that decide on hovering. Until it takes them, a click goes to what lies under it.
+    /// `None`: pointer moves wake the watcher.
+    pub click_poll: Option<Duration>,
     /// Only an island on screen can be hovered.
     pub only_shown: bool,
 }
@@ -78,6 +98,7 @@ pub const MAC_POINTER: PointerRules = PointerRules {
     dwell: Duration::ZERO,
     open_slack: None,
     ears_poll: Duration::from_millis(500),
+    click_poll: None,
     only_shown: false,
 };
 
@@ -89,6 +110,8 @@ pub const FLOATING_POINTER: PointerRules = PointerRules {
     dwell: Duration::from_millis(300),
     open_slack: Some(8.0),
     ears_poll: Duration::from_millis(100),
+    // Windows' timer ticks every 15.6 ms: less than one tick, so it is the next one.
+    click_poll: Some(Duration::from_millis(10)),
     only_shown: true,
 };
 
@@ -97,6 +120,14 @@ pub fn pointer_rules() -> &'static PointerRules {
         &FLOATING_POINTER
     } else {
         &MAC_POINTER
+    }
+}
+
+/// How long to sleep when the next full look is `left` away.
+pub fn next_look(left: Duration, open: bool, rules: &PointerRules) -> Duration {
+    match rules.click_poll {
+        Some(poll) if open => left.min(poll),
+        _ => left,
     }
 }
 

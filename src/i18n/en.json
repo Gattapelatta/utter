@@ -226,6 +226,7 @@
   "onboarding.agents_welcome_title": "The Drop watches your agents",
   "onboarding.agents_welcome_body": "See when Claude Code or Codex is working, waiting, or done.",
   "agents.codex_unsupported_path": "Couldn't connect Codex: the path to your user folder isn't supported",
+  "agents.not_connected": "Couldn't connect {agent}. Turn it off and on again. If that doesn't help, copy the diagnostics in About",
   "agents.broken": "Could not connect: the {agent} settings file is damaged",
   "onboarding.agents_title": "Connect your agents",
   "onboarding.agents_body": "The Drop will watch them and tell you when they are done",

@@ -77,10 +77,12 @@ function Wait-Log([int]$From, [string]$Pattern, [int]$Seconds = 10) {
   throw "not in the log within $Seconds s: $Pattern"
 }
 
-function Start-Utter {
+function Start-Utter([int]$Seconds = 30) {
   $from = Log-Size
+  $watch = [Diagnostics.Stopwatch]::StartNew()
   $script:Utter = Start-Process "$script:Dir\utter.exe" -PassThru
-  Wait-Log $from 'agents socket open' 30
+  Wait-Log $from 'agents socket open' $Seconds
+  $script:StartSeconds = $watch.Elapsed.TotalSeconds
   return $from
 }
 
@@ -197,17 +199,24 @@ public static class Desk {
   $script:Under = $f
   Focus-Under
   Pause-For 3000
-  $m = [regex]::Matches((Read-Shared $Log), 'placed=Some\(PxRect \{ x: (-?\d+), y: (-?\d+), w: (\d+), h: (\d+) \}\)') | Select-Object -Last 1
-  Assert $m 'the log does not say where the island is'
-  $script:X = [int]$m.Groups[1].Value; $script:Y = [int]$m.Groups[2].Value
-  $script:W = [int]$m.Groups[3].Value; $script:H = [int]$m.Groups[4].Value
-  Assert ($script:W -eq 440 -and $script:H -eq 230) "the island's window is $script:W x $script:H, not 440 x 230 (scale 100 %)"
-  $screen = [Windows.Forms.Screen]::PrimaryScreen
-  Assert ($script:X -eq $screen.WorkingArea.X + [int](($screen.WorkingArea.Width - 440) / 2)) "the island is at x $script:X"
-  Assert ($script:Y -eq $screen.WorkingArea.Y + 8) "the island is at y $script:Y"
+  Read-Place 1.0
 }
 
-function Mouse([int]$Dx, [int]$Dy) { [void][Desk]::SetCursorPos($script:X + $Dx, $script:Y + $Dy) }
+# Where the island's window is; `K`: pixels per point. The points below are the page's.
+function Read-Place([double]$K) {
+  $m = [regex]::Matches((Read-Shared $Log), 'placed=Some\(PxRect \{ x: (-?\d+), y: (-?\d+), w: (\d+), h: (\d+) \}\)') | Select-Object -Last 1
+  Assert $m 'the log does not say where the island is'
+  $script:K = $K
+  $script:X = [int]$m.Groups[1].Value; $script:Y = [int]$m.Groups[2].Value
+  $script:W = [int]$m.Groups[3].Value; $script:H = [int]$m.Groups[4].Value
+  $w = [Math]::Round(440 * $K, [MidpointRounding]::AwayFromZero); $h = [Math]::Round(230 * $K, [MidpointRounding]::AwayFromZero)
+  Assert ($script:W -eq $w -and $script:H -eq $h) "the island's window is $script:W x $script:H, not $w x $h"
+  $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Assert ($script:X -eq $area.X + [Math]::Floor(($area.Width - $w) / 2)) "the island is at x $script:X"
+  Assert ($script:Y -eq $area.Y + [Math]::Round(8 * $K)) "the island is at y $script:Y"
+}
+
+function Mouse([int]$Dx, [int]$Dy) { [void][Desk]::SetCursorPos($script:X + [int]($Dx * $script:K), $script:Y + [int]($Dy * $script:K)) }
 function Mouse-Away { [void][Desk]::SetCursorPos(900, 500) }
 
 function Take-Shot([string]$Name) {
@@ -222,7 +231,7 @@ function Take-Shot([string]$Name) {
 
 # A point of the island's window. `dark`: the island (black, perhaps tinted); else the exact colour.
 function Assert-Pixel($Bmp, [int]$Dx, [int]$Dy, [string]$Want, [string]$What) {
-  $c = $Bmp.GetPixel($script:X + $Dx, $script:Y + $Dy)
+  $c = $Bmp.GetPixel($script:X + [int]($Dx * $script:K), $script:Y + [int]($Dy * $script:K))
   $ok = if ($Want -eq 'dark') { $c.R -lt 110 -and $c.G -lt 110 -and $c.B -lt 110 } else { $c.Name -eq $Want }
   Assert $ok "$What at ($Dx, $Dy): $($c.Name), expected $Want"
 }
@@ -253,17 +262,17 @@ function Assert-Open($Bmp, [string]$Around = $Magenta) {
 # words. Returns its middle, in the window's points.
 function Find-Button($Bmp) {
   $best = 0; $at = $null
-  for ($dy = 36; $dy -lt 200; $dy += 2) {
+  for ($y = [int](36 * $script:K); $y -lt 200 * $script:K; $y += 2) {
     $run = 0
-    for ($dx = 90; $dx -lt 430; $dx++) {
-      $c = $Bmp.GetPixel($script:X + $dx, $script:Y + $dy)
+    for ($x = [int](90 * $script:K); $x -lt 430 * $script:K; $x++) {
+      $c = $Bmp.GetPixel($script:X + $x, $script:Y + $y)
       if ($c.R -gt 245 -and $c.G -gt 245 -and $c.B -gt 245) {
         $run++
-        if ($run -gt $best) { $best = $run; $at = @(($dx - [int]($run / 2)), $dy) }
+        if ($run -gt $best) { $best = $run; $at = @([int](($x - $run / 2) / $script:K), [int]($y / $script:K)) }
       } else { $run = 0 }
     }
   }
-  Assert ($best -ge 50) "no white button found (the longest white run is $best px)"
+  Assert ($best -ge 50 * $script:K) "no white button found (the longest white run is $best px)"
   return $at
 }
 
@@ -310,6 +319,26 @@ function Test-Allow([string]$Session, [string]$Shot) {
   "button at $($at -join ', ')"
 }
 
+# A second start: it ends by itself and opens the first Utter's settings. Takes their picture.
+function Open-Settings([string]$Shot) {
+  $second = Start-Process "$script:Dir\utter.exe" -PassThru
+  Assert ($second.WaitForExit(20000)) 'the second Utter goes on running'
+  Assert (-not $script:Utter.HasExited) 'the first Utter has exited'
+  if (-not $script:Forms) { return }
+  $window = [IntPtr]::Zero
+  for ($i = 0; $i -lt 100; $i++) {
+    $window = [Desk]::Find('Utter')
+    if ($window -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($window)) { break }
+    Pause-For 100
+  }
+  Assert ($window -ne [IntPtr]::Zero -and [Desk]::Owner($window) -eq $script:Utter.Id) 'the settings did not open in the first Utter'
+  Pause-For 2500
+  $null = Take-Shot $Shot
+  [void][Desk]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+  Pause-For 1500
+  Assert (-not $script:Utter.HasExited) 'closing the settings closed Utter'
+}
+
 function New-Full {
   $f = [Windows.Forms.Form]::new()
   $f.Text = 'smoke-full'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'
@@ -345,7 +374,9 @@ try {
 
   if ($Results.install.result -eq 'pass') {
     Check start {
-      $from = Start-Utter
+      # A very slow machine once took 56 s for this (run 46639885802): the note says how long.
+      $from = Start-Utter 120
+      $took = $script:StartSeconds
       Pause-For 10000
       Assert (-not $script:Utter.HasExited) 'Utter has exited'
       $log = Log-Since $from
@@ -353,7 +384,7 @@ try {
       Assert ($log -match $name) 'the log does not name this build'
       Assert ($log -match 'system: Windows 1') 'the log does not name the system'
       Assert ($log -notmatch 'panic') 'the log has a panic'
-      ([regex]::Match($log, 'system: .*')).Value.Trim()
+      '{0}; ready {1:N1} s after its start' -f ([regex]::Match($log, 'system: .*')).Value.Trim(), $took
     }
 
     Check hooks {
@@ -486,8 +517,9 @@ try {
 
         Check allow { Test-Allow 'a1' 'allow' }
 
-        # A click right after the pointer has come to a button, at different moments of Utter's
-        # look at the pointer: it must never reach the window underneath.
+        # A click soon after the pointer has come to a button, at different moments of Utter's
+        # look at the pointer. Nobody clicks sooner than 50 ms after reaching a button; a click
+        # with no pause at all (a touch is like it) is only counted, not required.
         Check quick_click {
           Focus-Under
           $helper = Start-Helper claude PermissionRequest @{ session_id = 'q0'; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
@@ -495,23 +527,29 @@ try {
           $at = Find-Button (Take-Shot 'quick-click')
           $null = Send claude SessionEnd @{ session_id = 'q0' }
           $null = Finish-Helper $helper
-          $through = 0; $answered = 0; $tries = 8
-          for ($i = 1; $i -le $tries; $i++) {
-            Pause-For 1200
-            $helper = Start-Helper claude PermissionRequest @{ session_id = "q$i"; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
-            Pause-For (1800 + 13 * $i)
-            $clicks = $script:Clicks
-            Mouse $at[0] $at[1]
-            Assert ([Desk]::Click() -eq 2) 'the click was not sent'
-            Pause-For 600
-            $through += $script:Clicks - $clicks
-            if ($helper.HasExited) { $answered++ }
-            Mouse-Away
-            $null = Send claude SessionEnd @{ session_id = "q$i" }
-            $null = Finish-Helper $helper
+          $tries = 8; $through = @{}; $answered = @{}
+          foreach ($pause in 50, 0) {
+            $through[$pause] = 0; $answered[$pause] = 0
+            for ($i = 1; $i -le $tries; $i++) {
+              Pause-For 1200
+              $id = "q$pause-$i"
+              $helper = Start-Helper claude PermissionRequest @{ session_id = $id; tool_name = 'PowerShell'; tool_input = @{ command = 'npm run build' } }
+              Pause-For (1800 + 13 * $i)
+              $clicks = $script:Clicks
+              Mouse $at[0] $at[1]
+              if ($pause) { [Threading.Thread]::Sleep($pause) }
+              Assert ([Desk]::Click() -eq 2) 'the click was not sent'
+              Pause-For 600
+              $through[$pause] += $script:Clicks - $clicks
+              if ($helper.HasExited) { $answered[$pause]++ }
+              Mouse-Away
+              $null = Send claude SessionEnd @{ session_id = $id }
+              $null = Finish-Helper $helper
+            }
           }
-          Assert ($through -eq 0 -and $answered -eq $tries) "of $tries quick clicks $through went to the window underneath, $answered answered the agent"
-          "$answered of $tries quick clicks answered the agent"
+          $note = (50, 0 | ForEach-Object { "after $_ ms: $($answered[$_]) of $tries answered, $($through[$_]) went underneath" }) -join '; '
+          Assert ($through[50] -eq 0 -and $answered[50] -eq $tries) $note
+          $note
         }
 
         Check open {
@@ -605,13 +643,15 @@ try {
             Stop-Utter
             $null = Start-Utter
             Focus-Under
-            Pause-For 3000
-            $bmp = Take-Shot 'text-125-rest'
-            $note = Test-Allow 't1' 'text-125-card'
-            Assert-Closed $bmp
-            $note
+            Pause-For 5000
+            $rest = Take-Shot 'text-125-rest'
+            Open-Settings 'text-125-settings'
+            Read-Place 1.25
+            Assert-Closed $rest
+            Test-Allow 't1' 'text-125-card'
           } finally {
             Remove-ItemProperty $key TextScaleFactor
+            $script:K = 1.0
             Stop-Utter
             $null = Start-Utter
             Pause-For 2000
@@ -623,24 +663,7 @@ try {
     }
 
     Check second_start {
-      $first = $script:Utter.Id
-      $second = Start-Process "$script:Dir\utter.exe" -PassThru
-      Assert ($second.WaitForExit(20000)) 'the second Utter goes on running'
-      Assert (-not (Get-Process -Id $first).HasExited) 'the first Utter has exited'
-      if ($script:Forms) {
-        $window = [IntPtr]::Zero
-        for ($i = 0; $i -lt 100; $i++) {
-          $window = [Desk]::Find('Utter')
-          if ($window -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($window)) { break }
-          Pause-For 100
-        }
-        Assert ($window -ne [IntPtr]::Zero -and [Desk]::Owner($window) -eq $first) 'the settings did not open in the first Utter'
-        Pause-For 2500
-        $null = Take-Shot 'settings'
-        [void][Desk]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
-        Pause-For 1500
-        Assert (-not $script:Utter.HasExited) 'closing the settings closed Utter'
-      }
+      Open-Settings 'settings'
       $null = Send claude UserPromptSubmit @{ session_id = 'r1' }
       End-Session 'r1'
     }

@@ -335,6 +335,18 @@ pub fn overlay_ready(
     super::overlay_rest::page_ready(&presence.0, &wake.0);
 }
 
+/// The floating island's page has this many pixels per point (Windows; see `overlay::page_scale`).
+#[tauri::command]
+pub fn overlay_scale(app: AppHandle, scale: f64) {
+    #[cfg(windows)]
+    {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || super::overlay::page_scale(&a, scale));
+    }
+    #[cfg(not(windows))]
+    let _ = (app, scale);
+}
+
 #[tauri::command]
 pub fn overlay_painted(timing: State<super::overlay::OverlayTiming>) {
     if let Some(t) = timing.0.lock().ok().and_then(|mut t| t.take()) {
