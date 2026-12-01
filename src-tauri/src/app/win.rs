@@ -10,11 +10,13 @@ use super::island_rules::{
     WINDOW,
 };
 use super::overlay_rest::RestFacts;
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
 };
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -42,6 +44,14 @@ fn rect(r: RECT) -> PxRect {
 
 fn warn(what: &str) {
     tracing::warn!("{what}: {}", std::io::Error::last_os_error());
+}
+
+/// Windows' build number. (`GetVersionEx` tells programs what they were made for, not what runs.)
+pub fn build_number() -> Option<u32> {
+    let mut info =
+        OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: an info that can be written and knows its own size.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.dwBuildNumber)
 }
 
 // ---------- The pointer and the displays ----------

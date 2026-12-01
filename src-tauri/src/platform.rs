@@ -16,6 +16,48 @@ pub fn version() -> String {
     version_text(env!("CARGO_PKG_VERSION"), option_env!("UTTER_BUILD").filter(|b| !b.is_empty()))
 }
 
+/// Windows 11 still says it is version 10.0: only its build number tells it apart.
+pub fn windows_name(build: u32) -> &'static str {
+    if build >= 22000 {
+        "Windows 11"
+    } else {
+        "Windows 10"
+    }
+}
+
+/// «Windows 11 · 26100 · x64».
+#[cfg(any(windows, test))]
+fn windows_text(build: Option<u32>, arch: &str) -> String {
+    let arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "ARM64",
+        other => other,
+    };
+    match build {
+        Some(build) => format!("{} · {build} · {arch}", windows_name(build)),
+        None => format!("Windows · {arch}"),
+    }
+}
+
+/// The system's name and version, as «О приложении» shows them.
+#[cfg(target_os = "macos")]
+pub fn os_text() -> String {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    let patch = if v.patchVersion > 0 { format!(".{}", v.patchVersion) } else { String::new() };
+    let arch = crate::app::commands::arch_label(std::env::consts::ARCH);
+    format!("macOS {}.{}{patch} · {arch}", v.majorVersion, v.minorVersion)
+}
+
+#[cfg(windows)]
+pub fn os_text() -> String {
+    windows_text(crate::app::win::build_number(), std::env::consts::ARCH)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn os_text() -> String {
+    format!("{} · {}", std::env::consts::OS, crate::app::commands::arch_label(std::env::consts::ARCH))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

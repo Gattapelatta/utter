@@ -35,3 +35,50 @@ jobs:
       - run: pnpm build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --test utter_agent --test utter_agent_windows
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          # The build says which commit it is from («О приложении», the log, the diagnostics).
+          $env:UTTER_BUILD = $env:GITHUB_SHA.Substring(0, 7)
+          "UTTER_BUILD=$env:UTTER_BUILD" >> $env:GITHUB_ENV
+          pnpm tauri build --bundles nsis
+          exit $LASTEXITCODE
+      - name: Check both programs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin not found: nothing was checked' }
+          # A fresh Windows has no Visual C++ runtime. The helper must be a console program: a shell
+          # may not wait for a windowed one, and the answer to a permission would be lost.
+          foreach ($p in @(@('utter', 'Windows GUI'), @('utter-agent', 'Windows CUI'))) {
+            $exe = "src-tauri/target/release/$($p[0]).exe"
+            $needs = & $dumpbin /nologo /dependents $exe
+            if ($LASTEXITCODE) { throw "dumpbin failed on $exe" }
+            $needs | Select-String '\.dll' | Out-Host
+            if ($needs -match 'VCRUNTIME140|MSVCP140') { throw "$exe needs the Visual C++ runtime" }
+            $headers = & $dumpbin /nologo /headers $exe
+            if (-not ($headers -match "subsystem \($($p[1])\)")) { throw "$exe is not '$($p[1])'" }
+          }
+      - name: Collect the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($setup.Count -ne 1) { throw "expected one installer, found $($setup.Count): $($setup.Name)" }
+          $inside = & 7z l $setup[0].FullName
+          foreach ($exe in 'utter.exe', 'utter-agent.exe') {
+            if (-not ($inside -match "\s$([regex]::Escape($exe))$")) { $inside | Out-Host; throw "$exe is not in the installer" }
+          }
+          New-Item -ItemType Directory -Force installer | Out-Null
+          Copy-Item $setup[0].FullName installer
+          $hash = (Get-FileHash -Algorithm SHA256 $setup[0].FullName).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/installer/SHA256SUMS.txt", "$hash  $($setup[0].Name)`n")
+          Get-Content installer/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: utter-windows-${{ env.UTTER_BUILD }}
+          path: installer
+          if-no-files-found: error
+          retention-days: 14

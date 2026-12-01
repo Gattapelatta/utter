@@ -54,20 +54,95 @@ pub fn install_panic_hook() {
     }));
 }
 
-pub fn report(settings: &Settings, log_dir: &Path) -> String {
-    let log = std::fs::read_to_string(log_dir.join(LOG_FILE)).unwrap_or_default();
+/// What the report adds on Windows, where nobody can look at the computer again: one report must
+/// explain a failure. Empty on the Mac, and its report stays as it was.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiagnosticsExtra {
+    pub lines: Vec<(String, String)>,
+    /// The helper's failures (`wire::log_line`).
+    pub helper_log: String,
+    /// The user's folder as Windows may write it; none of it stays in the report.
+    pub homes: Vec<String>,
+}
+
+#[cfg(not(windows))]
+pub fn extra(_settings: &Settings) -> DiagnosticsExtra {
+    DiagnosticsExtra::default()
+}
+
+#[cfg(windows)]
+pub fn extra(settings: &Settings) -> DiagnosticsExtra {
+    use crate::agents::{helper_copy, service, win_user, wire};
+    let home = wire::home_dir();
+    let copy = helper_copy::path(&home);
+    let line = |name: &str, value: String| (name.to_string(), value);
+    let lines = vec![
+        line("System", crate::platform::os_text()),
+        line("WebView2", tauri::webview_version().unwrap_or_else(|e| format!("none ({e})"))),
+        line("Agents", format!("{:?}", service::status(&settings.agents))),
+        line("Helper copy", format!("{}: {}", copy.display(), if copy.is_file() { "yes" } else { "no" })),
+    ];
+    let helper_log = wire::helper_log_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    // As the environment has it, with short names, and as the disk has it.
+    let real = std::fs::canonicalize(&home).ok().map(|p| p.to_string_lossy().replace(r"\\?\", ""));
+    let homes = [Some(home.to_string_lossy().into_owned()), win_user::short_path(&home), real];
+    DiagnosticsExtra { lines, helper_log, homes: homes.into_iter().flatten().collect() }
+}
+
+/// Replaces the user's folder by `~` however it is written: with `\`, `\\` (JSON) or `/` between
+/// its parts, in any case, at the end of a name only (`Иван` is not hidden in `Иванов`).
+pub fn hide_home(text: &str, homes: &[String]) -> String {
+    let mut homes: Vec<Vec<String>> = homes
+        .iter()
+        .map(|home| home.split(['\\', '/']).filter(|part| !part.is_empty()).map(regex::escape).collect())
+        // A disk alone is nobody's folder.
+        .filter(|parts: &Vec<String>| parts.len() > 1)
+        .collect();
+    // `D:\me\profile` before `D:\me`.
+    homes.sort_by_key(|parts| std::cmp::Reverse(parts.len()));
+    let mut out = text.to_string();
+    for parts in homes {
+        let pattern = format!(r"(?i){}($|[^\p{{L}}\p{{N}}])", parts.join(r"[\\/]+"));
+        match Regex::new(&pattern) {
+            Ok(re) => out = re.replace_all(&out, "~$1").into_owned(),
+            // Better no report than one with the user's name in it.
+            Err(_) => return "The report is withheld: the user's folder could not be hidden.\n".to_string(),
+        }
+    }
+    out
+}
+
+fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().collect();
-    let tail = lines[lines.len().saturating_sub(REPORT_LINES)..].join("\n");
+    lines[lines.len().saturating_sub(REPORT_LINES)..].join("\n")
+}
+
+pub fn report(settings: &Settings, log_dir: &Path, extra: &DiagnosticsExtra) -> String {
+    let log = std::fs::read_to_string(log_dir.join(LOG_FILE)).unwrap_or_default();
+    let tail_of_log = tail(&log);
     let settings_json = serde_json::to_string_pretty(settings).unwrap_or_default();
-    redact(&format!(
+    let mut more = String::new();
+    if !extra.lines.is_empty() {
+        more.push('\n');
+        for (name, value) in &extra.lines {
+            more.push_str(&format!("{name}: {value}\n"));
+        }
+        let helper = if extra.helper_log.trim().is_empty() { "нет записей".to_string() } else { tail(&extra.helper_log) };
+        more.push_str(&format!("\nHelper log (last {REPORT_LINES} lines):\n{helper}\n"));
+    }
+    let text = format!(
         "Utter {}\nOS: {} {}\n\nSettings:\n{}\n\nLog (last {} lines):\n{}\n",
         crate::platform::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
         settings_json,
         REPORT_LINES,
-        tail
-    ))
+        tail_of_log
+    ) + &more;
+    redact(&hide_home(&text, &extra.homes))
 }
 
 #[cfg(test)]

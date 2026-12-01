@@ -61,6 +61,9 @@ fn init_core(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(LogGuard(app::diagnostics::init_logging(&log_dir)));
     app::diagnostics::install_panic_hook();
     tracing::info!("Utter {} starting", platform::version());
+    if cfg!(windows) {
+        tracing::info!("system: {}", platform::os_text());
+    }
 
     let lang = sys_locale::get_locale();
     let settings = settings::load(&data_dir.join("settings.json"), lang.as_deref());

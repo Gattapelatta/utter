@@ -283,20 +283,13 @@ pub fn arch_label(arch: &str) -> &str {
 
 #[tauri::command]
 pub fn app_info() -> AppInfo {
-    #[cfg(target_os = "macos")]
-    let os = {
-        let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-        let patch = if v.patchVersion > 0 { format!(".{}", v.patchVersion) } else { String::new() };
-        format!("macOS {}.{}{patch} · {}", v.majorVersion, v.minorVersion, arch_label(std::env::consts::ARCH))
-    };
-    #[cfg(not(target_os = "macos"))]
-    let os = format!("{} · {}", std::env::consts::OS, arch_label(std::env::consts::ARCH));
-    AppInfo { version: platform::version(), os, dictation: platform::DICTATION }
+    AppInfo { version: platform::version(), os: platform::os_text(), dictation: platform::DICTATION }
 }
 
 #[tauri::command]
 pub fn copy_diagnostics(state: State<AppState>) -> String {
-    diagnostics::report(&state.shared.settings(), &state.log_dir)
+    let settings = state.shared.settings();
+    diagnostics::report(&settings, &state.log_dir, &diagnostics::extra(&settings))
 }
 
 /// Clicking an error pill opens the settings window at the section that fixes it.
