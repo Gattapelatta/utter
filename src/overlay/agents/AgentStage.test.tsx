@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
 import { Stage } from "../Stage";
 import { useApp } from "../../lib/store";
 import type { AgentRow, AgentView } from "../../lib/types";
+
+// React must not be left work for after the page is gone («window is not defined», 2026-12-01).
+afterEach(cleanup);
 
 const invoke = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { useClock } from "./useClock";
+
+// React must not be left work for after the page is gone («window is not defined», 2026-12-01).
+afterEach(cleanup);
 
 afterEach(() => vi.useRealTimers());
 
