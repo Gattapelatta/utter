@@ -155,6 +155,22 @@ describe("Agents section", () => {
     expect(screen.getByText("Couldn't connect Codex: the path to your user folder isn't supported")).toBeTruthy();
   });
 
+  it("not_connected_does_not_blame_the_settings_file", async () => {
+    // Windows: no helper, or a file that cannot be read or written — the file itself is fine.
+    useApp.setState({ settings: { ...base, agents: { claude_code: true, codex: true } } });
+    const link = { kind: "not_connected" as const, message: "utter-agent not found" };
+    status = { ...status, claude_code: link, codex: link };
+    await mount();
+    const text = screen.getByText("Не смог подключить Claude Code. Выключи его и включи снова. Не поможет — скопируй диагностику в разделе „О приложении“");
+    expect(text.className).toContain("text-danger");
+    expect(document.body.textContent).not.toContain("повреждён");
+    expect(screen.queryByText("В Codex: Settings → Hooks → доверить Utter")).toBeNull();
+    cleanup();
+    useApp.setState({ lang: "en" });
+    await mount();
+    expect(screen.getByText("Couldn't connect Claude Code. Turn it off and on again. If that doesn't help, copy the diagnostics in About")).toBeTruthy();
+  });
+
   it("codex_trust_hint_only_while_unheard", async () => {
     const hint = () => screen.queryByText("В Codex: Settings → Hooks → доверить Utter");
     useApp.setState({ settings: { ...base, agents: { claude_code: false, codex: true } } });

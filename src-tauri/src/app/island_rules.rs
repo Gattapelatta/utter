@@ -168,6 +168,46 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn text_size_is_what_the_page_has_beyond_the_display() {
+        // «Text size» of Windows: 100–225 %, on top of the display's scale.
+        assert_eq!(text_percent(1.0, 1.0), 100);
+        assert_eq!(text_percent(1.25, 1.0), 125);
+        assert_eq!(text_percent(1.875, 1.5), 125);
+        assert_eq!(text_percent(4.5, 2.0), 225);
+        // Rounded by the page.
+        assert_eq!(text_percent(1.5000000596, 1.5), 100);
+        // Between two displays the page may not have the new scale yet; nonsense changes nothing.
+        assert_eq!(text_percent(1.0, 1.5), 100);
+        assert_eq!(text_percent(9.0, 1.0), 225);
+        for (page, display) in [(f64::NAN, 1.0), (1.0, 0.0), (f64::INFINITY, 1.0), (-1.0, 1.0)] {
+            assert_eq!(text_percent(page, display), 100, "{page} {display}");
+        }
+    }
+
+    #[test]
+    fn larger_text_makes_the_whole_island_larger_in_the_middle() {
+        let work = PxRect { x: 0, y: 0, w: 1024, h: 720 };
+        assert_eq!(floating_origin(work, with_text(1.0, 100)), (292, 8));
+        assert_eq!(floating_origin(work, with_text(1.0, 125)), (237, 10));
+        assert_eq!(px(WINDOW.0, with_text(1.5, 125)), 825);
+        // The button's middle is at the same point of the page.
+        assert_eq!(point_in_window((237 + 300, 10 + 100), (237, 10), with_text(1.0, 125)), (240.0, 80.0));
+    }
+
+    #[test]
+    fn an_open_island_looks_for_clicks_more_often_on_windows_only() {
+        let ms = Duration::from_millis;
+        assert!(next_look(ms(100), true, &FLOATING_POINTER) <= ms(15));
+        assert_eq!(next_look(ms(5), true, &FLOATING_POINTER), ms(5));
+        assert_eq!(next_look(ms(100), false, &FLOATING_POINTER), ms(100));
+        for open in [true, false] {
+            assert_eq!(next_look(ms(100), open, &MAC_POINTER), ms(100));
+        }
+        // The rules of hovering are as they were.
+        assert_eq!((FLOATING_POINTER.dwell, FLOATING_POINTER.ears_poll), (ms(300), ms(100)));
+    }
+
+    #[test]
     fn the_island_opens_after_a_rest_of_the_pointer() {
         let t = Instant::now();
         let ms = Duration::from_millis;

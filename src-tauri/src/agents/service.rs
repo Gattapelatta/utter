@@ -1222,9 +1222,47 @@ mod tests {
             std::fs::create_dir(home.path().join(".claude").join(tmp)).unwrap();
         }
         let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
-        let Link::Broken(why) = status.claude_code else { panic!("{:?}", status.claude_code) };
+        let (Link::Broken(why) | Link::NotConnected(why)) = status.claude_code else { panic!("no reason") };
         assert_ne!(why, "not connected", "the write's own error");
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}");
+    }
+
+    /// What the settings page asks for later, when nothing is written: still the write's own error.
+    #[test]
+    fn the_page_gets_the_writes_own_error() {
+        let home = home();
+        let claude = home.path().join(".claude/settings.json");
+        std::fs::write(&claude, "{}").unwrap();
+        for tmp in ["settings.json.tmp", "settings.json.mode.tmp"] {
+            std::fs::create_dir(home.path().join(".claude").join(tmp)).unwrap();
+        }
+        let s = on(true, false);
+        let (_, _, failures) = apply_and_tell(home.path(), HELPER, &s, None, BOTH);
+        let later = status_at(home.path(), Some(HELPER), &s, BOTH, &failures);
+        assert_eq!(Some(later.claude_code), failures.claude.clone().map(not_connected), "{failures:?}");
+        // Connected after all: no old error.
+        let text = install::claude_install(Some("{}"), HELPER, HookStyle::current()).unwrap();
+        std::fs::write(&claude, text).unwrap();
+        assert_eq!(status_at(home.path(), Some(HELPER), &s, BOTH, &failures).claude_code, Link::On);
+        // A damaged file is a damaged file, whatever happened before.
+        std::fs::write(&claude, "{oops").unwrap();
+        let link = status_at(home.path(), Some(HELPER), &s, BOTH, &failures).claude_code;
+        assert!(matches!(&link, Link::Broken(why) if Some(why) != failures.claude.as_ref()), "{link:?}");
+    }
+
+    #[test]
+    fn only_a_damaged_file_is_called_damaged_on_windows() {
+        let home = home();
+        let missing = status_at(home.path(), None, &on(true, true), BOTH, &Failures::default());
+        assert_eq!(missing.claude_code, not_connected("utter-agent not found".into()));
+        assert_eq!(missing.codex, not_connected("utter-agent not found".into()));
+        let hooks_gone = status_at(home.path(), Some(HELPER), &on(true, false), BOTH, &Failures::default());
+        assert_eq!(hooks_gone.claude_code, not_connected("not connected".into()));
+        assert_eq!(matches!(hooks_gone.claude_code, Link::NotConnected(_)), cfg!(windows), "the Mac's page is as before");
+        assert_eq!(
+            serde_json::to_value(Link::NotConnected("why".into())).unwrap(),
+            json!({"kind": "not_connected", "message": "why"})
+        );
     }
 
     /// Opened by another program: 0 — nobody else may even read it; 1 (FILE_SHARE_READ) — read, not replace.
@@ -1238,7 +1276,7 @@ mod tests {
             std::fs::write(&claude, "{}").unwrap();
             let lock = std::fs::OpenOptions::new().read(true).share_mode(share).open(&claude).unwrap();
             let (status, _) = apply_in(home.path(), HELPER, &on(true, false), None, BOTH);
-            assert!(matches!(status.claude_code, Link::Broken(_)), "share {share}: {:?}", status.claude_code);
+            assert!(matches!(status.claude_code, Link::NotConnected(_)), "share {share}: {:?}", status.claude_code);
             drop(lock);
             assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}");
             assert_eq!(std::fs::read_dir(home.path().join(".claude")).unwrap().count(), 1, "nothing left beside it");

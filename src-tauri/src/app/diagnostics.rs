@@ -242,6 +242,29 @@ mod tests {
     }
 
     #[test]
+    fn report_keeps_the_facts_of_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = "T INFO utter_lib: Utter 0.3.0 (0000000) starting\n";
+        let placed = |x: i32| format!("T INFO overlay: overlay placed monitor=Monitor {{ scale: 1.5 }} placed=Some({x})\n");
+        let more = "T WARN service: helper copy not updated: busy\nT INFO glue: agents socket open\n";
+        let events = "T INFO glue: agent event source=Claude event=\"Stop\"\n".repeat(300);
+        std::fs::write(dir.path().join("utter.log"), format!("{start}{}{}{more}{events}", placed(1), placed(2))).unwrap();
+        let settings = crate::settings::Settings::default();
+        let r = report(&settings, dir.path(), &windows_extra());
+        for part in ["(0000000) starting", "scale: 1.5 } placed=Some(2)", "helper copy not updated: busy", "agents socket open"] {
+            assert_eq!(r.matches(part).count(), 1, "{part}\n{r}");
+        }
+        assert!(!r.contains("placed=Some(1)"), "only the latest of each");
+        // What the last lines have is not said twice.
+        std::fs::write(dir.path().join("utter.log"), format!("{start}{}{more}", placed(3))).unwrap();
+        let r = report(&settings, dir.path(), &windows_extra());
+        assert_eq!(r.matches("agents socket open").count(), 1, "{r}");
+        // The Mac's report has no such part.
+        std::fs::write(dir.path().join("utter.log"), format!("{start}{events}")).unwrap();
+        assert!(!report(&settings, dir.path(), &DiagnosticsExtra::default()).contains("starting"));
+    }
+
+    #[test]
     fn report_says_when_the_helper_had_no_failures() {
         let dir = tempfile::tempdir().unwrap();
         let r = report(&crate::settings::Settings::default(), dir.path(), &windows_extra());
@@ -275,6 +298,8 @@ mod tests {
         assert!(of("WebView2").starts_with(|c: char| c.is_ascii_digit()), "{:?}", extra.lines);
         assert!(of("Agents").contains("claude_code"), "{:?}", extra.lines);
         assert!(of("Helper copy").contains("utter-agent.exe"), "{:?}", extra.lines);
+        assert!(of("Displays").contains("scale: "), "{:?}", extra.lines);
+        assert!(of("Island").contains("text 100 %"), "{:?}", extra.lines);
         assert!(extra.homes.contains(&crate::agents::wire::home_dir().to_string_lossy().into_owned()));
         assert!(extra.homes.iter().all(|h| !h.starts_with(r"\\")), "{:?}", extra.homes);
     }

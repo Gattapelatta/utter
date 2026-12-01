@@ -63,6 +63,28 @@ async fn an_event_reaches_utter() {
     assert!(!local.path().join("app.utter.desktop").exists(), "nothing failed, nothing logged");
 }
 
+#[test]
+fn input_that_cannot_be_read_leaves_one_line() {
+    for (input, stage) in [(&b"\xFFsecret-payload"[..], "input"), (&b"{oops secret-payload"[..], "json")] {
+        let local = tempfile::tempdir().unwrap();
+        let mut child = Command::new(HELPER)
+            .args(["claude", "Stop"])
+            .env("UTTER_AGENT_SOCKET", pipe("unread"))
+            .env("LOCALAPPDATA", local.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        let log = std::fs::read_to_string(local.path().join("app.utter.desktop/logs/utter-agent.log")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.ends_with(&format!(" claude Stop {stage} 0\n")), "{log}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_permission_waits_for_the_answer() {
     let (path, local) = (pipe("permission"), tempfile::tempdir().unwrap());

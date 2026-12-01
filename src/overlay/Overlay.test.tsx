@@ -5,6 +5,7 @@ import { act, cleanup, render } from "@testing-library/react";
 type Level = number | (() => number);
 const stage = vi.hoisted(() => ({ renders: 0, level: null as unknown, notch: undefined as unknown }));
 type Screen = { notch: { width: number; height: number } | null; floating?: boolean };
+const overlayScale = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const handlers = vi.hoisted(() => ({ level: null as null | ((l: number) => void), screen: null as null | ((s: Screen) => void) }));
 
 vi.mock("./Stage", () => ({
@@ -34,7 +35,7 @@ vi.mock("../lib/ipc", () => {
         return Promise.resolve(() => {});
       },
     },
-    ipc: { agentsView: () => new Promise(() => {}), overlayReady: () => Promise.resolve(), uiLog: () => Promise.resolve(), overlayPainted: () => Promise.resolve() },
+    ipc: { agentsView: () => new Promise(() => {}), overlayReady: () => Promise.resolve(), uiLog: () => Promise.resolve(), overlayPainted: () => Promise.resolve(), overlayScale },
   };
 });
 
@@ -56,6 +57,26 @@ describe("Overlay", () => {
     expect(stage.notch).toEqual(notch);
     act(() => handlers.screen?.({ notch: null }));
     expect(stage.notch).toBeNull();
+  });
+
+  it("tells how large the page is only where the island floats", async () => {
+    // Windows' «Text size» makes the page larger by itself: the window must follow (review 2026-12-01).
+    vi.stubGlobal("devicePixelRatio", 1.25);
+    render(<Overlay />);
+    await act(async () => {});
+    act(() => handlers.screen?.({ notch: { width: 179, height: 32 }, floating: false }));
+    act(() => void window.dispatchEvent(new Event("resize")));
+    expect(overlayScale).not.toHaveBeenCalled();
+    act(() => handlers.screen?.({ notch: null, floating: true }));
+    expect(overlayScale).toHaveBeenLastCalledWith(1.25);
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    act(() => void window.dispatchEvent(new Event("resize")));
+    expect(overlayScale).toHaveBeenLastCalledWith(1.5);
+    cleanup();
+    overlayScale.mockClear();
+    window.dispatchEvent(new Event("resize"));
+    expect(overlayScale).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("voice levels reach the Drop without redrawing the island", async () => {

@@ -402,6 +402,17 @@ mod tests {
     }
 
     #[test]
+    fn a_card_keeps_the_window_when_the_rest_goes() {
+        let gone = Presence { shown: false, ..Default::default() };
+        // A permission request is open and a film becomes full screen.
+        assert!(!rest_gone(&gone, true));
+        assert!(rest_gone(&gone, false));
+        // As before.
+        assert!(!rest_gone(&Presence { busy: true, ..gone }, false));
+        assert!(!rest_gone(&Presence { shown: true, ..Default::default() }, false));
+    }
+
+    #[test]
     fn hide_target_follows_current_presence() {
         // The switch was turned off during a recording: the watcher hid the rest...
         let mut p = Presence { busy: true, shown: true, display: Some(1) };
