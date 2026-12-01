@@ -59,13 +59,19 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+/// The last part of a path. Windows' agents write `\\` between the parts and sometimes `/`; on the
+/// Mac `\\` may be in a name.
+fn last_part(path: &str, windows: bool) -> &str {
+    let separator = |c: char| c == '/' || (windows && c == '\\');
+    path.trim_end_matches(separator).rsplit(separator).next().unwrap_or(path)
+}
+
 fn project_of(cwd: Option<&str>) -> String {
-    let cwd = cwd.unwrap_or("").trim_end_matches('/');
-    cwd.rsplit('/').next().unwrap_or("").to_string()
+    basename(cwd.unwrap_or("")).to_string()
 }
 
 fn basename(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+    last_part(path, cfg!(windows))
 }
 
 fn shorten(s: &str) -> String {
@@ -85,7 +91,7 @@ fn tool_detail(tool: &str, input: &Value) -> String {
             return text(input, "file_path").or(text(input, "notebook_path")).map(basename).unwrap_or("").to_string()
         }
         "apply_patch" => return text(input, "command").and_then(patch_file).map(basename).unwrap_or("").to_string(),
-        "Bash" => "command",
+        "Bash" | "PowerShell" => "command",
         "Grep" | "Glob" => "pattern",
         "WebFetch" => "url",
         "WebSearch" => "query",
@@ -107,7 +113,7 @@ fn permission_detail(tool: &str, input: &Value) -> String {
     let field = match tool {
         "Read" | "Edit" | "Write" | "MultiEdit" => "file_path",
         "NotebookEdit" => "notebook_path",
-        "Bash" | "apply_patch" => "command",
+        "Bash" | "PowerShell" | "apply_patch" => "command",
         "Grep" | "Glob" => "pattern",
         "WebFetch" => "url",
         "WebSearch" => "query",
@@ -131,8 +137,8 @@ fn action(tool: &str, input: &Value, lang: Lang) -> Option<String> {
         ("Read", Lang::En) => "Reading",
         ("Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch", Lang::Ru) => "Правит",
         ("Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch", Lang::En) => "Editing",
-        ("Bash", Lang::Ru) => "Запускает",
-        ("Bash", Lang::En) => "Running",
+        ("Bash" | "PowerShell", Lang::Ru) => "Запускает",
+        ("Bash" | "PowerShell", Lang::En) => "Running",
         ("Grep" | "Glob", Lang::Ru) => "Ищет",
         ("Grep" | "Glob", Lang::En) => "Searching",
         _ => return Some(tool.to_string()),
@@ -533,5 +539,55 @@ mod tests {
     fn agent_serializes_snake_case() {
         assert_eq!(serde_json::to_value(Agent::ClaudeCode).unwrap(), "claude_code");
         assert_eq!(serde_json::to_value(Agent::Codex).unwrap(), "codex");
+    }
+
+    #[test]
+    fn last_part_of_a_windows_path() {
+        // Found 2026-12-01: the island would show «C:\\work\\shop» instead of «shop».
+        for (path, name) in [
+            (r"C:\work\shop", "shop"),
+            (r"C:\work\shop\", "shop"),
+            (r"C:\Users\Иван Петров\мой проект", "мой проект"),
+            ("C:/work/shop", "shop"),
+            (r"C:\work/shop\billing.ts", "billing.ts"),
+            (r"\\server\homes\shop", "shop"),
+            (r"src\billing.ts", "billing.ts"),
+            ("shop", "shop"),
+            ("", ""),
+        ] {
+            assert_eq!(last_part(path, true), name, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_is_a_letter_on_the_mac() {
+        assert_eq!(last_part("/Users/me/shop/", false), "shop");
+        assert_eq!(last_part(r"/Users/me/a\b", false), r"a\b");
+        assert_eq!(last_part("", false), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_in_real_events() {
+        let payload = json!({"session_id":"s","cwd":r"C:\work\shop","tool_name":"Edit","tool_input":{"file_path":r"C:\work\shop\src\billing.ts"}});
+        let e = parse_claude("PreToolUse", &payload, Lang::En).unwrap();
+        assert_eq!((e.project.as_str(), e.kind), ("shop", EventKind::Action("Editing billing.ts".into())));
+        let patch = json!({"session_id":"s","cwd":r"C:\work\shop","tool_name":"apply_patch",
+            "tool_input":{"command":"*** Begin Patch\n*** Update File: src\\a\\billing.ts\n@@"}});
+        let e = parse_hook(Agent::Codex, "PreToolUse", &patch, Lang::En).unwrap();
+        assert_eq!(e.kind, EventKind::Action("Editing billing.ts".into()));
+    }
+
+    #[test]
+    fn powershell_is_a_shell_like_bash() {
+        // Without Git Bash, Claude Code on Windows has PowerShell instead of Bash.
+        let payload = json!({"session_id":"s","cwd":"shop","tool_name":"PowerShell",
+            "tool_input":{"command":"Remove-Item -Recurse dist","description":"Clean"}});
+        let action = |lang| parse_claude("PreToolUse", &payload, lang).unwrap().kind;
+        assert_eq!(action(Lang::En), EventKind::Action("Running Remove-Item -Recurse dist".into()));
+        assert_eq!(action(Lang::Ru), EventKind::Action("Запускает Remove-Item -Recurse dist".into()));
+        let asked = parse_claude("PermissionRequest", &payload, Lang::En).unwrap().kind;
+        let EventKind::Permission { tool, detail, .. } = asked else { panic!("{asked:?}") };
+        assert_eq!((tool.as_str(), detail.as_str()), ("PowerShell", "Remove-Item -Recurse dist"));
     }
 }
