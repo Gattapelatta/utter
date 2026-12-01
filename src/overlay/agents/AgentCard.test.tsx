@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...
 
 const { AgentCard, AgentList, agentHeight } = await import("./AgentCard");
 const { useApp } = await import("../../lib/store");
+const { FLOATING } = await import("../drop/islandMotion");
 
 afterEach(() => {
   cleanup();
@@ -36,6 +37,38 @@ describe("AgentCard", () => {
     expect(parseFloat(panel.style.top)).toBeGreaterThanOrEqual(notch.height + 12);
     const list = render(<AgentList rows={[row]} notch={{ width: 179, height: 60 }} />).container;
     expect(parseFloat((list.querySelector("[data-agent-panel]") as HTMLElement).style.top)).toBeGreaterThanOrEqual(72);
+  });
+
+  it("floating_island_has_16_points_above_and_below", () => {
+    // Windows, variant B: nothing above it to keep clear of, the same air on both sides.
+    const { container } = render(<AgentCard card={{ kind: "done", key }} rows={[row]} notch={FLOATING} />);
+    expect((container.querySelector("[data-agent-panel]") as HTMLElement).style.top).toBe("16px");
+    expect((container.querySelector("[data-agent-drop-dot]") as HTMLElement).style.top).toBe("14px");
+    // 16 + title 18 + gap 6 + buttons (4 + 28) + 16; the 44 pt Drop fits too: 16 + 44 + 16.
+    expect(agentHeight({ card: { kind: "done", key } }, FLOATING)).toBe(88);
+    expect(agentHeight({ note: true }, FLOATING)).toBe(76);
+    expect(agentHeight({ rows: [] }, FLOATING)).toBe(76);
+    expect(agentHeight({ card: { kind: "after_pause", done: 1, waiting: 1 } }, FLOATING)).toBe(76);
+    expect(agentHeight({ card: { kind: "permission", id: 1, key, tool: "Bash", detail: "ls", can_always: false } }, FLOATING)).toBe(
+      16 + 18 + 6 + (16 + 12) + 6 + 32 + 16,
+    );
+    // The mockup's ladder: a title and three lines.
+    const plan: PlanStep[] = [{ title: "a", status: "done" }, { title: "b", status: "active" }, { title: "c", status: "pending" }];
+    expect(agentHeight({ rows: [{ ...row, plan }] }, FLOATING)).toBe(16 + 18 + 3 * 16 + 16);
+  });
+
+  it("floating_island_is_never_taller_than_its_window", () => {
+    const detail = "x".repeat(500);
+    const rule = "y".repeat(500);
+    const plan: PlanStep[] = [{ title: "a", status: "done" }, { title: "b", status: "active" }, { title: "c", status: "pending" }];
+    const rows = [{ ...row, plan }, row, row, row];
+    const tallest = [
+      agentHeight({ card: { kind: "permission", id: 1, key, tool: "Bash", detail, can_always: true, rule } }, FLOATING),
+      agentHeight({ rows }, FLOATING),
+      agentHeight({ card: { kind: "asking", key } }, FLOATING),
+      agentHeight({ card: { kind: "waiting", key } }, FLOATING),
+    ];
+    for (const h of tallest) expect(h).toBeLessThanOrEqual(206);
   });
 
   it("permission_buttons_send_choice", () => {

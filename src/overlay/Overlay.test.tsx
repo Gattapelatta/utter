@@ -3,13 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 
 type Level = number | (() => number);
-const stage = vi.hoisted(() => ({ renders: 0, level: null as unknown }));
-const handlers = vi.hoisted(() => ({ level: null as null | ((l: number) => void) }));
+const stage = vi.hoisted(() => ({ renders: 0, level: null as unknown, notch: undefined as unknown }));
+type Screen = { notch: { width: number; height: number } | null; floating?: boolean };
+const handlers = vi.hoisted(() => ({ level: null as null | ((l: number) => void), screen: null as null | ((s: Screen) => void) }));
 
 vi.mock("./Stage", () => ({
-  Stage: (p: { level: Level }) => {
+  Stage: (p: { level: Level; notch: unknown }) => {
     stage.renders++;
     stage.level = p.level;
+    stage.notch = p.notch;
     return null;
   },
 }));
@@ -19,7 +21,10 @@ vi.mock("../lib/ipc", () => {
   return {
     events: {
       overlayState: none,
-      overlayScreen: none,
+      overlayScreen: (cb: (s: Screen) => void) => {
+        handlers.screen = cb;
+        return Promise.resolve(() => {});
+      },
       overlayRest: none,
       overlayDraft: none,
       agents: none,
@@ -33,11 +38,26 @@ vi.mock("../lib/ipc", () => {
   };
 });
 
+import { FLOATING } from "./drop/islandMotion";
 import { Overlay } from "./Overlay";
 
 afterEach(cleanup);
 
 describe("Overlay", () => {
+  it("draws the floating island only where Utter says it floats", async () => {
+    render(<Overlay />);
+    await act(async () => {});
+    const notch = { width: 179, height: 32 };
+    act(() => handlers.screen?.({ notch: null, floating: true }));
+    expect(stage.notch).toEqual(FLOATING);
+    act(() => handlers.screen?.({ notch: null, floating: false }));
+    expect(stage.notch).toBeNull();
+    act(() => handlers.screen?.({ notch, floating: false }));
+    expect(stage.notch).toEqual(notch);
+    act(() => handlers.screen?.({ notch: null }));
+    expect(stage.notch).toBeNull();
+  });
+
   it("voice levels reach the Drop without redrawing the island", async () => {
     // 30 levels a second while recording: each redraw of the island tree kept ~8 KB in WebKit
     // (the island page grew 55 MB over 7000 levels and never gave it back).

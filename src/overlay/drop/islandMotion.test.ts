@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentBox, agentDropCentre, clip, contentTarget, dropTarget, foldedBox, ISLAND_BOX, leaveTarget, restBox, restDropOffset, shapeTarget, timerTarget, WINDOW_BOX } from "./islandMotion";
+import { agentBox, agentDropCentre, clip, contentTarget, dropTarget, FLOATING, foldedBox, ISLAND_BOX, leaveTarget, restBox, restDropOffset, shapeTarget, timerTarget, WINDOW_BOX } from "./islandMotion";
 
 const notch = { width: 185, height: 32 };
 /** The same string with every number replaced: Motion only interpolates matching templates. */
@@ -35,6 +35,52 @@ describe("agent island (the user's mockup 2026-11-09, asked for again 2026-11-10
     expect(template(t)).toBe(template(dropTarget("open", notch, false, false).transform));
     expect(shapeTarget("agent", notch, false, false, 150).clipPath).toBe(clip(agentBox(150)));
     expect(contentTarget("agent").opacity).toBe(1);
+  });
+});
+
+describe("floating island (Windows, variant B: spec 2026-12-01 §4.1)", () => {
+  it("rests as a 180 × 36 capsule, round on every side", () => {
+    expect(clip(restBox(FLOATING))).toBe("inset(0px 120px 170px 120px round 18px 18px 18px 18px)");
+    expect(restDropOffset(FLOATING)).toEqual({ x: 141 - 164, y: 18 - 61, scale: 26 / 48 });
+  });
+
+  it("opens 420 wide with all corners round", () => {
+    expect(clip(agentBox(112, FLOATING))).toBe("inset(0px 0px 94px 0px round 30px 30px 30px 30px)");
+    expect(agentBox(400, FLOATING).h).toBe(206);
+    expect(agentDropCentre(FLOATING)).toEqual({ x: 46, y: 38 });
+    expect(shapeTarget("agent", FLOATING, false, false, 112).clipPath).toBe(clip(agentBox(112, FLOATING)));
+    expect(shapeTarget("rest", FLOATING, false, false).clipPath).toBe(clip(restBox(FLOATING)));
+  });
+
+  it("folds into the middle of its top edge", () => {
+    expect(foldedBox(FLOATING)).toEqual({ w: 36, h: 0, r: 0, top: 0 });
+    expect(shapeTarget("folded", FLOATING, false, false).clipPath).toBe("inset(0px 192px 206px 192px round 0px 0px 0px 0px)");
+    expect(dropTarget("folded", FLOATING, false, false).opacity).toBe(0);
+  });
+
+  it("every shape uses one clip template and every Drop place one transform template", () => {
+    const views = ["rest", "folded", "agent"] as const;
+    const clips = [FLOATING, notch, null].flatMap((n) => views.map((v) => shapeTarget(v, n, false, false, 112).clipPath));
+    for (const c of clips) expect(template(c)).toBe(template(clips[0]));
+    const drops = [FLOATING, notch].flatMap((n) => views.map((v) => dropTarget(v, n, false, false, 112).transform));
+    for (const d of drops) expect(template(d)).toBe(template(drops[0]));
+  });
+
+  it("moves with the same springs, and in one short step with reduced motion", () => {
+    for (const v of ["rest", "agent", "folded"] as const) {
+      const own = (shapeTarget(v, FLOATING, false, false, 112) as T).transition;
+      expect(own).toEqual((shapeTarget(v, notch, false, false, 112) as T).transition);
+      expect((shapeTarget(v, FLOATING, false, true, 112) as T).transition).toEqual({ duration: 0.15 });
+    }
+  });
+
+  it("the Mac's shapes stay the same strings", () => {
+    expect(clip(agentBox(112, { width: 179, height: 32 }))).toBe("inset(0px 0px 94px 0px round 0px 0px 30px 30px)");
+    expect(clip(agentBox(112, null))).toBe("inset(0px 0px 94px 0px round 0px 0px 30px 30px)");
+    expect(clip(restBox({ width: 179, height: 32 }))).toBe("inset(0px 84.5px 174px 84.5px round 0px 0px 8px 8px)");
+    expect(clip(foldedBox({ width: 179, height: 32 }))).toBe("inset(0px 120.5px 174px 120.5px round 0px 0px 8px 8px)");
+    expect(clip(restBox(null))).toBe("inset(0px 192px 174px 192px round 0px 0px 8px 8px)");
+    expect(clip(foldedBox(null))).toBe("inset(0px 192px 206px 192px round 0px 0px 0px 0px)");
   });
 });
 

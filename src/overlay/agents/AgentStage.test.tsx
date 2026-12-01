@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
+import { FLOATING } from "../drop/islandMotion";
 import { agentHeight } from "./AgentCard";
 import { Stage } from "../Stage";
 import { useApp } from "../../lib/store";
@@ -69,6 +70,20 @@ describe("Stage with agents", () => {
       expect(sent().length).toBe(before + 1);
       rerender(view(two, false));
       expect(sent().slice(-1)[0]).toEqual({ zones: [], island: null });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("on the floating island the page reports the Drop's own place", () => {
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(10, 0, 420, 206));
+    try {
+      invoke.mockClear();
+      render(<Stage state={hidden} rest={true} notch={FLOATING} level={0} now={0} agents={{ rows: [row], card: { kind: "done", key: row.key }, paused: false }} />);
+      const last = invoke.mock.calls.filter((c) => c[0] === "agent_hit_zones").slice(-1)[0][1] as { zones: unknown[]; island: unknown };
+      // The 44 pt Drop, 24 pt in and 16 pt down; the island starts 10 pt into the window.
+      expect(last.zones.slice(-1)[0]).toEqual({ x: 34, y: 16, w: 44, h: 44 });
+      expect(last.island).toEqual({ x: 10, y: 0, w: 420, h: 88 });
     } finally {
       rect.mockRestore();
     }

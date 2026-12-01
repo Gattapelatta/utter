@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { Stage } from "../Stage";
 import { useApp } from "../../lib/store";
-import type { OverlayState } from "../../lib/types";
+import type { AgentView, OverlayState } from "../../lib/types";
+import { clip, FLOATING, foldedBox, restBox } from "./islandMotion";
 
 // React must not be left work for after the page is gone («window is not defined», 2026-12-01).
 afterEach(cleanup);
@@ -72,6 +73,42 @@ describe("island and ears", () => {
     await wait(700);
     expect(container.querySelector("svg")).not.toBeNull();
     expect(container.querySelector("[data-timer]")).toBeNull();
+  });
+});
+
+describe("floating island (Windows)", () => {
+  const clipOf = (c: HTMLElement) => (shape(c) as HTMLElement | null)?.style.clipPath;
+  const card: AgentView = { rows: [], card: { kind: "after_pause", done: 1, waiting: 0 }, paused: false };
+  const none: AgentView = { rows: [], card: null, paused: false };
+  const at = (rest: boolean, agents: AgentView) => <Stage state={hidden} rest={rest} notch={FLOATING} level={0} now={0} agents={agents} />;
+
+  it("a card grows out of the capsule and folds back into it", async () => {
+    const { container, rerender } = render(at(true, none));
+    await wait(900);
+    expect(clipOf(container)).toBe(clip(restBox(FLOATING)));
+    rerender(at(true, card));
+    await wait(700);
+    expect(clipOf(container)).toMatch(/^inset\(0px 0px [\d.]+px 0px round 30px 30px 30px 30px\)$/);
+    rerender(at(true, none));
+    await wait(900);
+    expect(clipOf(container)).toBe(clip(restBox(FLOATING)));
+  });
+
+  it("switched off, it shrinks to the middle of its top edge and goes away", async () => {
+    const { container, rerender } = render(at(true, none));
+    await wait(900);
+    rerender(at(false, none));
+    const seen: string[] = [];
+    for (let i = 0; i < 40 && shape(container); i++) {
+      seen.push(clipOf(container)!);
+      await wait(20);
+    }
+    expect(shape(container)).toBeNull();
+    const sides = seen.map((c) => Number(c.match(/inset\(0px ([\d.]+)px/)![1]));
+    for (let i = 1; i < sides.length; i++) expect(sides[i], seen.join("\n")).toBeGreaterThanOrEqual(sides[i - 1] - 0.01);
+    const end = Number(clip(foldedBox(FLOATING)).match(/inset\(0px ([\d.]+)px/)![1]);
+    expect(Math.max(...sides)).toBeGreaterThan(end - 12);
+    expect(Math.max(...sides)).toBeLessThanOrEqual(end);
   });
 });
 
