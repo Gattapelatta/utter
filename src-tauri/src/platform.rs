@@ -26,6 +26,24 @@ mod tests {
     }
 
     #[test]
+    fn windows_is_named_by_its_build() {
+        // Windows 11 still calls itself 10.0: only the build tells.
+        assert_eq!(windows_name(19045), "Windows 10");
+        assert_eq!(windows_name(21999), "Windows 10");
+        assert_eq!(windows_name(22000), "Windows 11");
+        assert_eq!(windows_name(26100), "Windows 11");
+        assert_eq!(windows_text(Some(26100), "x86_64"), "Windows 11 · 26100 · x64");
+        assert_eq!(windows_text(Some(19045), "aarch64"), "Windows 10 · 19045 · ARM64");
+        assert_eq!(windows_text(None, "x86_64"), "Windows · x64");
+    }
+
+    #[test]
+    fn the_system_has_a_name() {
+        let os = os_text();
+        assert!(os.starts_with(if cfg!(windows) { "Windows 1" } else if cfg!(target_os = "macos") { "macOS " } else { "" }), "{os}");
+    }
+
+    #[test]
     fn a_test_build_says_which_one_it_is() {
         assert_eq!(version_text("0.3.0", None), "0.3.0");
         assert_eq!(version_text("0.3.0", Some("abc1234")), "0.3.0 (abc1234)");

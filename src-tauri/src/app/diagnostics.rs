@@ -86,7 +86,7 @@ mod tests {
     fn report_contains_no_secrets() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("utter.log"), "line 1\nsent gsk_secretsecret123 to groq\n").unwrap();
-        let r = report(&crate::settings::Settings::defaults_for(Some("ru")), dir.path());
+        let r = report(&crate::settings::Settings::defaults_for(Some("ru")), dir.path(), &DiagnosticsExtra::default());
         assert!(!r.contains("gsk_secretsecret123"));
         assert!(r.contains("[redacted]"));
         assert!(r.contains("record_mode"));
@@ -94,11 +94,122 @@ mod tests {
     }
 
     #[test]
+    fn home_is_hidden_in_every_path_form() {
+        let homes = vec![r"C:\Users\Иван Петров".to_string(), r"C:\Users\5D29~1".to_string()];
+        for (text, want) in [
+            (r"open C:\Users\Иван Петров\.utter\bin", r"open ~\.utter\bin"),
+            (r#"{"path":"C:\\Users\\Иван Петров\\.claude"}"#, r#"{"path":"~\\.claude"}"#),
+            ("C:/Users/Иван Петров/.codex/hooks.json", "~/.codex/hooks.json"),
+            (r"c:\users\ИВАН ПЕТРОВ\x", r"~\x"),
+            (r"C:\Users\5D29~1\AppData", r"~\AppData"),
+            ("c:/users/5d29~1/.utter/bin/utter-agent.exe codex-hook Stop", "~/.utter/bin/utter-agent.exe codex-hook Stop"),
+            (r"\\?\C:\Users\Иван Петров\x", r"\\?\~\x"),
+            (r"C:\Users\Иван Петров", "~"),
+            (r"'C:\Users\Иван Петров' and C:/Users/5D29~1, again", "'~' and ~, again"),
+            // Somebody else's folder, and the folder of all users.
+            (r"C:\Users\Иван Петрович\x", r"C:\Users\Иван Петрович\x"),
+            (r"C:\Users\5D29~10\x", r"C:\Users\5D29~10\x"),
+            (r"C:\Users\Public", r"C:\Users\Public"),
+            ("no paths here", "no paths here"),
+        ] {
+            assert_eq!(hide_home(text, &homes), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn hiding_nothing_changes_nothing() {
+        let text = r"C:\Users\me\x and /Users/me/x";
+        assert_eq!(hide_home(text, &[]), text);
+        // Not a user's folder: "~" would stand for everything on the disk.
+        for home in ["", r"C:\", "C:", "/", r"\\"] {
+            assert_eq!(hide_home(text, &[home.to_string()]), text, "{home}");
+        }
+    }
+
+    #[test]
+    fn a_longer_home_is_hidden_before_a_shorter_one() {
+        let homes = vec![r"D:\Homes\me".to_string(), r"D:\Homes\me\profile".to_string()];
+        assert_eq!(hide_home(r"D:\Homes\me\profile\x D:\Homes\me\y", &homes), r"~\x ~\y");
+    }
+
+    fn windows_extra() -> DiagnosticsExtra {
+        DiagnosticsExtra {
+            lines: vec![
+                ("System".to_string(), "Windows 11 · 26100 · x64".to_string()),
+                ("WebView2".to_string(), "142.0.1".to_string()),
+                ("Helper copy".to_string(), r"C:\Users\Иван Петров\.utter\bin\utter-agent.exe: yes".to_string()),
+            ],
+            helper_log: String::new(),
+            homes: vec![r"C:\Users\Иван Петров".to_string()],
+        }
+    }
+
+    #[test]
+    fn report_on_windows_explains_a_failure_and_hides_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("utter.log"), "opened C:\\Users\\ИВАН петров\\x with gsk_secretsecret123\n").unwrap();
+        let helper_log: String = (1..=300).map(|i| format!("{i} claude Stop connect 2\n")).collect();
+        let extra = DiagnosticsExtra { helper_log: format!("{helper_log}301 codex Stop C:/Users/Иван Петров sk-abcdefghijk\n"), ..windows_extra() };
+        let r = report(&crate::settings::Settings::default(), dir.path(), &extra);
+        for part in [
+            crate::platform::version().as_str(),
+            "System: Windows 11 · 26100 · x64\n",
+            "WebView2: 142.0.1\n",
+            "Helper copy: ~\\.utter\\bin\\utter-agent.exe: yes\n",
+            "opened ~\\x with [redacted]",
+            "301 codex Stop ~ [redacted]",
+            "\n102 claude Stop connect 2\n",
+        ] {
+            assert!(r.contains(part), "{part}\n{r}");
+        }
+        assert!(!r.contains("\n101 claude Stop"), "the last 200 lines only");
+        assert!(!r.to_lowercase().contains("иван") && !r.contains("secretsecret") && !r.contains("abcdefghijk"), "{r}");
+    }
+
+    #[test]
+    fn report_says_when_the_helper_had_no_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = report(&crate::settings::Settings::default(), dir.path(), &windows_extra());
+        assert!(r.ends_with("Helper log (last 200 lines):\nнет записей\n"), "{r}");
+    }
+
+    #[test]
+    fn report_on_the_mac_is_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("utter.log"), "line 1\n").unwrap();
+        let settings = crate::settings::Settings::default();
+        assert_eq!(
+            report(&settings, dir.path(), &DiagnosticsExtra::default()),
+            format!(
+                "Utter {}\nOS: {} {}\n\nSettings:\n{}\n\nLog (last 200 lines):\nline 1\n",
+                crate::platform::version(),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                serde_json::to_string_pretty(&settings).unwrap()
+            )
+        );
+        assert_eq!(cfg!(windows), !extra(&settings).lines.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_computers_facts_are_there() {
+        let extra = extra(&crate::settings::Settings::default());
+        let of = |name: &str| extra.lines.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(of("System").starts_with("Windows 1"), "{:?}", extra.lines);
+        assert!(of("WebView2").starts_with(|c: char| c.is_ascii_digit()), "{:?}", extra.lines);
+        assert!(of("Agents").contains("claude_code"), "{:?}", extra.lines);
+        assert!(of("Helper copy").contains("utter-agent.exe"), "{:?}", extra.lines);
+        assert!(extra.homes.contains(&crate::agents::wire::home_dir().to_string_lossy().into_owned()));
+        assert!(extra.homes.iter().all(|h| !h.starts_with(r"\\")), "{:?}", extra.homes);
+    }
+
+    #[test]
     fn report_keeps_last_200_lines() {
         let dir = tempfile::tempdir().unwrap();
         let log: String = (1..=300).map(|i| format!("line {i}\n")).collect();
         std::fs::write(dir.path().join("utter.log"), log).unwrap();
-        let r = report(&crate::settings::Settings::default(), dir.path());
+        let r = report(&crate::settings::Settings::default(), dir.path(), &DiagnosticsExtra::default());
         assert!(r.contains("line 300") && r.contains("line 101"));
         assert!(!r.contains("line 100\n"));
     }
