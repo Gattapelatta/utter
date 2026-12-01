@@ -82,3 +82,22 @@ jobs:
           path: installer
           if-no-files-found: error
           retention-days: 14
+      - name: The installed-program check can fail
+        shell: pwsh
+        run: |
+          ./scripts/windows/smoke.ps1 -Installer missing-setup.exe -Out smoke-selftest -Desktop no
+          $code = $LASTEXITCODE
+          $install = (Get-Content -Raw smoke-selftest/results.json | ConvertFrom-Json).install
+          if ($code -eq 0 -or $install.result -ne 'fail') { throw "without an installer: code $code, install $($install.result)" }
+          exit 0
+      - name: Install, use and remove Utter
+        shell: pwsh
+        run: |
+          ./scripts/windows/smoke.ps1 -Installer (Get-ChildItem installer/*-setup.exe).FullName -Out smoke -Desktop yes -Build $env:UTTER_BUILD
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-results
+          path: smoke
+          retention-days: 14
