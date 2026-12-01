@@ -328,6 +328,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_page_learns_whether_the_island_floats() {
+        let notch = Notch { width: 179.0, height: 32.0 };
+        assert_eq!(
+            screen_event(Some(notch), false),
+            serde_json::json!({"notch": {"width": 179.0, "height": 32.0}, "floating": false})
+        );
+        assert_eq!(screen_event(None, true), serde_json::json!({"notch": null, "floating": true}));
+    }
+
+    #[test]
+    fn tao_changes_click_through_in_one_place() {
+        // Only the Mac's: on Windows tao would hide the island or take the focus (see `win.rs`).
+        let call = concat!(".set_ignore", "_cursor_events(");
+        assert_eq!(include_str!("overlay.rs").matches(call).count(), 1);
+        assert_eq!(include_str!("../agents/service.rs").matches(call).count(), 0);
+        assert_eq!(include_str!("overlay_rest.rs").matches(call).count(), 0);
+    }
+
+    #[test]
     fn island_origin_is_top_centre() {
         assert_eq!(island_origin(0.0, 0.0, 1512.0, 440.0), (536.0, 0.0));
     }
